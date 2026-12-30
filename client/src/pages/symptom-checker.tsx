@@ -1,39 +1,5 @@
 import { useState } from "react";
-
-const diseases = [
-  {
-    name: "Haemorrhagic Septicaemia (HS)",
-    urdu: "خون بہنے والی خون کی بیماری",
-    symptoms: ["Fever", "Respiratory Distress", "Swelling (Throat/Neck)", "Rapid Onset"],
-    species: "Livestock",
-    severity: "High",
-    advice: "Isolate animal immediately. Contact vet. This is often fatal without rapid antibiotics."
-  },
-  {
-    name: "Foot-and-Mouth Disease (FMD)",
-    urdu: "منہ اور کھر کی بیماری",
-    symptoms: ["Fever", "Blisters (Mouth/Foot)", "Lameness", "Excessive Salivation"],
-    species: "Livestock",
-    severity: "Critical",
-    advice: "Strict quarantine required. Report to authorities immediately."
-  },
-  {
-    name: "Rabies",
-    urdu: "ہلکا مرض",
-    symptoms: ["Aggression", "Paralysis", "Foaming at Mouth", "Fear of Water"],
-    species: "Pets",
-    severity: "Fatal",
-    advice: "Urgent: Animal is a danger to humans. Contact emergency services immediately."
-  },
-  {
-    name: "Mastitis",
-    urdu: "پست",
-    symptoms: ["Swollen Udder", "Painful Teats", "Watery Milk", "Fever"],
-    species: "Livestock",
-    severity: "Medium",
-    advice: "Stop milking. Separate animal. Vet assistance required."
-  }
-];
+import { diseases, getCommonSymptoms } from "@/lib/disease-knowledge";
 
 const SymptomChecker = ({ language = "en" }: { language?: string }) => {
   const t = (en: string, ur: string) => language === "en" ? en : ur;
@@ -50,20 +16,25 @@ const SymptomChecker = ({ language = "en" }: { language?: string }) => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const filtered = diseases.filter(
-      (d) => d.species.toLowerCase() === species.toLowerCase() &&
-        (d.symptoms.some(s => selectedSymptoms.includes(s)) || selectedSymptoms.length === 0) // Show all if none selected, or matches
-    );
+    if (!species) {
+      setResults([]);
+      return;
+    }
 
-    // Sort by Severity Score
-    filtered.sort((a, b) => {
-      const scoreMap: Record<string, number> = { "Fatal": 4, "Critical": 3, "High": 2, "Medium": 1 };
-      const scoreA = scoreMap[a.severity] || 0;
-      const scoreB = scoreMap[b.severity] || 0;
-      return scoreB - scoreA;
-    });
+    // Diseases that can affect this species, ranked by how many of the
+    // selected symptoms appear in their symptom descriptions.
+    const scored = diseases
+      .filter((d) => d.species.includes(species))
+      .map((d) => {
+        const matches = selectedSymptoms.filter((sel) =>
+          d.symptoms.some((s) => s.toLowerCase().includes(sel.toLowerCase())),
+        ).length;
+        return { ...d, matches };
+      })
+      .filter((d) => d.matches > 0)
+      .sort((a, b) => b.matches - a.matches);
 
-    setResults(filtered);
+    setResults(scored);
   };
 
   return (
@@ -107,8 +78,11 @@ const SymptomChecker = ({ language = "en" }: { language?: string }) => {
                 }}
               >
                 <option value="">{t("Select...", "منتخب کریں...")}</option>
-                <option value="Livestock">Livestock (مویشی)</option>
-                <option value="Pets">Pets (پالتو جانور)</option>
+                <option value="cow">{t("Cow", "گائے")}</option>
+                <option value="buffalo">{t("Buffalo", "بھینس")}</option>
+                <option value="goat">{t("Goat", "بکری")}</option>
+                <option value="dog">{t("Dog", "کتا")}</option>
+                <option value="cat">{t("Cat", "بلی")}</option>
               </select>
             </div>
 
@@ -117,10 +91,7 @@ const SymptomChecker = ({ language = "en" }: { language?: string }) => {
                 {t("Observed Symptoms:", "مشاہدہ علامات:")}
               </label>
               <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
-                {[
-                  "Fever", "Cough", "Lameness", "Swelling", "Diarrhea", 
-                  "Paralysis", "Aggression", "Loss of Appetite"
-                ].map((symptom) => (
+                {(species ? getCommonSymptoms(species) : ["Fever", "Cough", "Lameness", "Swelling", "Diarrhea", "Paralysis", "Aggression", "Loss of Appetite"]).map((symptom) => (
                   <label key={symptom} style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer", fontSize: "13px", color: "#cbd5e1" }}>
                     <input
                       type="checkbox"
@@ -184,27 +155,33 @@ const SymptomChecker = ({ language = "en" }: { language?: string }) => {
                   style={{
                     padding: "16px",
                     borderRadius: "8px",
-                    backgroundColor: d.severity === "Critical" || d.severity === "Fatal" ? "#7f1d1d" : "#1e293b",
-                    border: d.severity === "Critical" ? "2px solid #dc2626" : "1px solid #334155",
+                    backgroundColor: d.severity === "critical" ? "#7f1d1d" : "#1e293b",
+                    border: d.severity === "critical" ? "2px solid #dc2626" : "1px solid #334155",
                   }}
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "8px" }}>
                     <div>
-                      <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "600", color: language === "en" ? d.name : d.urdu }}>
-                        {language === "en" ? d.name : d.urdu}
+                      <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "600", color: "#f1f5f9" }}>
+                        {language === "en" ? d.name : d.nameUrdu}
                       </h3>
-                      <span style={{ fontSize: "12px", textTransform: "uppercase", fontWeight: "bold", color: d.severity === "Fatal" ? "#dc2626" : "#f97316", marginLeft: "8px" }}>
-                        {d.severity} Severity
+                      <span style={{ fontSize: "12px", textTransform: "uppercase", fontWeight: "bold", color: d.severity === "critical" ? "#dc2626" : "#f97316", marginLeft: "8px" }}>
+                        {d.severity} · {d.matches} {d.matches === 1 ? "symptom" : "symptoms"} matched
                       </span>
                     </div>
                   </div>
                   
-                  {/* AI / Practical Advice */}
+                  {/* Practical advice */}
                   <div style={{ backgroundColor: "#0f172a", padding: "12px", borderRadius: "6px", fontSize: "14px", color: "#cbd5e1", borderLeft: "2px solid #2563eb" }}>
                     <strong style={{ color: "#38bdf8", display: "block", marginBottom: "4px" }}>
-                      {t("Analysis:", "تجزیہ:")}
+                      {t("Treatment:", "علاج:")}
                     </strong>
-                    {d.advice}
+                    {language === "en" ? d.treatment : d.treatmentUrdu}
+                  </div>
+                  <div style={{ backgroundColor: "#0f172a", padding: "12px", borderRadius: "6px", fontSize: "14px", color: "#cbd5e1", borderLeft: "2px solid #16a34a", marginTop: "8px" }}>
+                    <strong style={{ color: "#4ade80", display: "block", marginBottom: "4px" }}>
+                      {t("Prevention:", "بچاؤ:")}
+                    </strong>
+                    {language === "en" ? d.prevention : d.preventionUrdu}
                   </div>
                 </li>
               ))}

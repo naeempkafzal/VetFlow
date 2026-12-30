@@ -1,46 +1,72 @@
 import { useState, useEffect } from "react";
 
+interface Notification {
+  id: number;
+  type: string;
+  title: string;
+  message?: string | null;
+  targetDate?: string;
+}
+
 const Dashboard = ({ language }: { language: string }) => {
-  const t = (en: string, ur: string) => language === "en" ? en : ur;
+  const t = (en: string, ur: string) => (language === "en" ? en : ur);
   const [stats, setStats] = useState({
     totalAnimals: 0,
     appointmentsToday: 0,
     overdueVaccinations: 0,
     lowStockCount: 0,
   });
+  const [health, setHealth] = useState<{ status: string; mode: string } | null>(null);
+  const [notifications, setNotifications] = useState<Notification[]>([]);
+
+  const loadNotifications = async () => {
+    try {
+      const res = await fetch("/api/notifications");
+      if (res.ok) setNotifications(await res.json());
+    } catch (err) {
+      console.error("Notifications fetch error:", err);
+    }
+  };
+
+  const dismissNotification = async (id: number) => {
+    await fetch(`/api/notifications/${id}/read`, { method: "PATCH" });
+    setNotifications((current) => current.filter((n) => n.id !== id));
+  };
 
   useEffect(() => {
     const fetchData = async () => {
       try {
-        const [animalsRes, inventoryRes, aptRes, vaxRes] = await Promise.all([
+        const [animalsRes, inventoryRes, aptRes, vaxRes, healthRes] = await Promise.all([
           fetch("/api/animals"),
           fetch("/api/inventory"),
           fetch("/api/appointments"),
           fetch("/api/vaccinations"),
+          fetch("/api/health"),
         ]);
 
         const animals = await animalsRes.json();
         const inventory = await inventoryRes.json();
         const apts = await aptRes.json();
         const vaccines = await vaxRes.json();
+        if (healthRes.ok) setHealth(await healthRes.json());
 
         // Calculate: Total Animals
         const totalAnimals = animals.length;
 
         // Calculate: Appointments Today
-        const today = new Date().toISOString().split('T')[0];
-        const appointmentsToday = apts.filter((a: any) => 
+        const today = new Date().toISOString().split("T")[0];
+        const appointmentsToday = apts.filter((a: any) =>
           a.appointmentDate && a.appointmentDate.startsWith(today)
         ).length;
 
         // Calculate: Overdue Vaccinations
         const now = new Date();
-        const overdueVaccinations = vaccines.filter((v: any) => 
+        const overdueVaccinations = vaccines.filter((v: any) =>
           v.nextDueDate && new Date(v.nextDueDate) < now
         ).length;
 
         // Calculate: Low Stock Items
-        const lowStockCount = inventory.filter((i: any) => 
+        const lowStockCount = inventory.filter((i: any) =>
           i.quantity < (i.lowStockThreshold || 10)
         ).length;
 
@@ -51,7 +77,14 @@ const Dashboard = ({ language }: { language: string }) => {
     };
 
     fetchData();
+    loadNotifications();
   }, []);
+
+  const typeEmoji: Record<string, string> = {
+    vaccine: "💉",
+    stock: "📦",
+    appointment: "📅",
+  };
 
   return (
     <div style={{ padding: "32px", maxWidth: "1280px", margin: "0 auto" }}>
@@ -82,20 +115,83 @@ const Dashboard = ({ language }: { language: string }) => {
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: "24px" }}>
-        <div style={{ gridColumn: "span 2", backgroundColor: "#1e293b", borderRadius: "8px", border: "1px solid #334155", padding: "24px", boxShadow: "0 1px 2px 0 rgb(0 0 0 / 0.3)" }}>
+        {/* Alerts & Reminders (from the automation engine) */}
+        <div style={{ backgroundColor: "#1e293b", borderRadius: "8px", border: "1px solid #334155", padding: "24px", boxShadow: "0 1px 2px 0 rgb(0 0 0 / 0.3)" }}>
+          <h2 style={{ fontSize: "18px", fontWeight: "600", color: "#f1f5f9", marginBottom: "16px" }}>
+            {t("Alerts & Reminders", "الرٹس اور یاد دہانیاں")} ({notifications.length})
+          </h2>
+          <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+            {notifications.length === 0 ? (
+              <p style={{ fontSize: "14px", color: "#94a3b8" }}>
+                {t("No pending alerts. All clear! ✅", "کوئی زیر التوا الرٹ نہیں۔ سب ٹھیک ہے! ✅")}
+              </p>
+            ) : (
+              notifications.map((n) => (
+                <div
+                  key={n.id}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "flex-start",
+                    gap: "12px",
+                    padding: "12px",
+                    backgroundColor: n.type === "stock" ? "#422006" : "#1d2b45",
+                    border: "1px solid " + (n.type === "stock" ? "#854d0e" : "#334155"),
+                    borderRadius: "8px",
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: "14px", fontWeight: "600", color: "#f1f5f9" }}>
+                      {typeEmoji[n.type] || "🔔"} {n.title}
+                    </div>
+                    {n.message && (
+                      <div style={{ fontSize: "13px", color: "#cbd5e1", marginTop: "4px" }}>{n.message}</div>
+                    )}
+                  </div>
+                  <button
+                    onClick={() => dismissNotification(n.id)}
+                    style={{
+                      padding: "4px 10px",
+                      backgroundColor: "#334155",
+                      color: "#e2e8f0",
+                      border: "none",
+                      borderRadius: "4px",
+                      fontSize: "12px",
+                      cursor: "pointer",
+                      flexShrink: 0,
+                    }}
+                  >
+                    {t("Done", "ہو گیا")}
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        {/* System Status (real values from /api/health) */}
+        <div style={{ backgroundColor: "#1e293b", borderRadius: "8px", border: "1px solid #334155", padding: "24px", boxShadow: "0 1px 2px 0 rgb(0 0 0 / 0.3)" }}>
           <h2 style={{ fontSize: "18px", fontWeight: "600", color: "#f1f5f9", marginBottom: "16px" }}>{t("System Status", "سسٹم کی حیثیت")}</h2>
           <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <span style={{ fontSize: "14px", color: "#cbd5e1" }}>{t("Backend API", "بیک اینڈ اے پی آی")}</span>
-              <span style={{ fontSize: "12px", fontWeight: "600", color: "#16a34a", backgroundColor: "#0d3a1c", padding: "4px 8px", borderRadius: "4px" }}>✓ Online</span>
+              <span style={{ fontSize: "12px", fontWeight: "600", color: "#16a34a", backgroundColor: "#0d3a1c", padding: "4px 8px", borderRadius: "4px" }}>
+                {health?.status === "ok" ? "✓ Online" : "…"}
+              </span>
             </div>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontSize: "14px", color: "#cbd5e1" }}>{t("Database", "ڈیٹا بیس")}</span>
-              <span style={{ fontSize: "12px", fontWeight: "600", color: "#16a34a", backgroundColor: "#0d3a1c", padding: "4px 8px", borderRadius: "4px" }}>✓ Connected</span>
+              <span style={{ fontSize: "14px", color: "#cbd5e1" }}>{t("Storage", "اسٹوریج")}</span>
+              <span style={{ fontSize: "12px", fontWeight: "600", color: "#16a34a", backgroundColor: "#0d3a1c", padding: "4px 8px", borderRadius: "4px" }}>
+                {health
+                  ? health.mode === "postgres"
+                    ? "✓ PostgreSQL"
+                    : "⚠ In-memory (demo)"
+                  : "…"}
+              </span>
             </div>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontSize: "14px", color: "#cbd5e1" }}>{t("Sync Status", "سنک کی حیثیت")}</span>
-              <span style={{ fontSize: "12px", fontWeight: "600", color: "#3b82f6", backgroundColor: "#0c2540", padding: "4px 8px", borderRadius: "4px" }}>✓ Real-time</span>
+              <span style={{ fontSize: "14px", color: "#cbd5e1" }}>{t("Automation Engine", "آٹومیشن انجن")}</span>
+              <span style={{ fontSize: "12px", fontWeight: "600", color: "#3b82f6", backgroundColor: "#0c2540", padding: "4px 8px", borderRadius: "4px" }}>✓ Active</span>
             </div>
           </div>
         </div>
