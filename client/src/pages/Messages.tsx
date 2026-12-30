@@ -4,11 +4,13 @@ import { whatsappLink } from "@/lib/whatsapp";
 interface OwnerMessage {
   id: number;
   animalId?: number | null;
+  billId?: number | null;
   ownerName?: string | null;
   phone: string;
-  type: string; // 'vaccination' | 'appointment' | 'custom'
+  type: string; // 'vaccination' | 'appointment' | 'payment' | 'custom'
   message: string;
   status: string; // 'draft' | 'sent'
+  languageMode?: string | null; // URDU_SCRIPT | ROMAN_URDU | ENGLISH
   createdAt?: string;
   whatsappLink?: string | null;
 }
@@ -54,6 +56,7 @@ const btn = (bg: string): React.CSSProperties => ({
 const typeMeta: Record<string, { emoji: string; label: string }> = {
   vaccination: { emoji: "💉", label: "Vaccination reminder" },
   appointment: { emoji: "📅", label: "Appointment reminder" },
+  payment: { emoji: "💰", label: "Payment reminder" },
   custom: { emoji: "✏️", label: "Custom message" },
 };
 
@@ -143,8 +146,8 @@ const Messages = ({ language }: { language: string }) => {
       </h1>
       <p style={{ color: "#cbd5e1", marginBottom: "24px" }}>
         {t(
-          "WhatsApp reminders for owners — tap Send on WhatsApp to deliver. Boosters due and upcoming appointments are drafted automatically.",
-          "مالکوں کے لیے واٹس ایپ یاد دہانیاں — بھیجنے کے لیے واٹس ایپ پر بھیجیں دبائیں۔ ویکسین اور اپائنٹمنٹ کے پیغامات خودکار تیار ہوتے ہیں۔",
+          "WhatsApp reminders for owners — tap Send on WhatsApp to deliver. Boosters due, upcoming appointments and unpaid balances are drafted automatically.",
+          "مالکوں کے لیے واٹس ایپ یاد دہانیاں — بھیجنے کے لیے واٹس ایپ پر بھیجیں دبائیں۔ ویکسین، اپائنٹمنٹ اور بقایا ادائیگیوں کے پیغامات خودکار تیار ہوتے ہیں۔",
         )}
       </p>
 
@@ -215,6 +218,8 @@ const Messages = ({ language }: { language: string }) => {
           messages.map((m) => {
             const meta = typeMeta[m.type] || typeMeta.custom;
             const link = m.whatsappLink || whatsappLink(m.phone, m.message);
+            // Script-aware rendering: Urdu script is RTL Nastaliq; Roman Urdu / English are LTR
+            const urduScript = m.languageMode !== "ROMAN_URDU" && m.languageMode !== "ENGLISH";
             return (
               <li key={m.id} style={{ padding: "16px", backgroundColor: "#1e293b", borderRadius: "8px", border: "1px solid #334155" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "8px" }}>
@@ -234,11 +239,38 @@ const Messages = ({ language }: { language: string }) => {
                     >
                       {m.status === "sent" ? t("SENT", "بھیج دیا") : t("DRAFT", "ڈرافٹ")}
                     </span>
+                    {m.languageMode && (
+                      <span
+                        style={{
+                          fontSize: "10px",
+                          fontWeight: "600",
+                          padding: "2px 8px",
+                          borderRadius: "10px",
+                          backgroundColor: "#1d2b45",
+                          color: "#93c5fd",
+                        }}
+                        title={t("Message language mode", "پیغام کی زبان")}
+                      >
+                        {m.languageMode === "URDU_SCRIPT" ? "اردو" : m.languageMode === "ROMAN_URDU" ? "Roman Urdu" : "English"}
+                      </span>
+                    )}
                   </div>
                   <span style={{ fontSize: "12px", color: "#94a3b8" }}>{meta.label}</span>
                 </div>
 
-                <div dir="rtl" style={{ fontSize: "14px", color: "#cbd5e1", fontFamily: "'Noto Nastaliq Urdu', serif", lineHeight: 1.9, marginBottom: "12px", backgroundColor: "#0f172a", padding: "10px 12px", borderRadius: "6px" }}>
+                <div
+                  dir={urduScript ? "rtl" : "ltr"}
+                  style={{
+                    fontSize: "14px",
+                    color: "#cbd5e1",
+                    fontFamily: urduScript ? "'Noto Nastaliq Urdu', serif" : "inherit",
+                    lineHeight: urduScript ? 1.9 : 1.6,
+                    marginBottom: "12px",
+                    backgroundColor: "#0f172a",
+                    padding: "10px 12px",
+                    borderRadius: "6px",
+                  }}
+                >
                   {m.message}
                 </div>
 

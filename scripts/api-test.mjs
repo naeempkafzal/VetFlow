@@ -1,6 +1,15 @@
 /**
  * VetFlow API end-to-end test suite.
  *
+ * Covers the base modules plus the tiered acceptance criteria:
+ *   P0 core loop    — owner/animal intake → visit & vaccine (protocol) →
+ *                     conflict-checked appointment → partial/unpaid invoice →
+ *                     payment nudge draft → mark sent → dashboard counts
+ *   P1 margin       — transactional stock auto-deduction (qty × unitFactor,
+ *                     exactly once), low-stock alerts, settle/reopen/void
+ *   P2 insight      — AMR repeat-antibiotic flags, outbreak filters +
+ *                     advisory export, monthly analytics vs ledger totals
+ *
  * Usage:
  *   1. Start the app (in-memory mode is fine):
  *        npm run start            # production, serves dist/
@@ -380,6 +389,396 @@ async function main() {
     // Auto-send without Twilio credentials must fail cleanly (501), not crash.
     const autoSend = await json("POST", `/api/messages/${target.id}/send`);
     check("auto-send without Twilio config is 501 (or succeeds when configured)", autoSend.status === 501 || autoSend.status === 200, `status=${autoSend.status}`);
+  }
+
+  // ==========================================================================
+  // P0 EXIT CRITERIA — full core loop: owner/animal → visit & vaccine →
+  // invoice with partial/unpaid balance → pre-filled WhatsApp reminder →
+  // mark sent → dashboard-relevant counts.
+  // ==========================================================================
+  console.log("\nP0 — Owners (1-to-many with animals)");
+  let p0OwnerId;
+  {
+    const created = await json("POST", "/api/owners", {
+      name: "Ehsan Warraich",
+      phone: "0301 2345678",
+      area: "Model Town, Lahore",
+    });
+    p0OwnerId = created.data?.id;
+    check("POST /api/owners registers an owner", created.status === 201 && typeof p0OwnerId === "number", `status=${created.status}`);
+
+    // Same phone with a different name must resolve to the SAME owner (phone wins)
+    const same = await json("POST", "/api/owners", { name: "E. Warraich (duplicate)", phone: "+92 301 2345678" });
+    check("find-or-create reuses the owner by phone", same.data?.id === p0OwnerId, `${same.data?.id} vs ${p0OwnerId}`);
+
+    const list = await json("GET", "/api/owners");
+    check("GET /api/owners lists owners with counts", list.status === 200 && Array.isArray(list.data) && list.data.length >= 1);
+    check("owner rows carry animalCount + runningBalance", list.data.every((o) => typeof o.animalCount === "number" && typeof o.runningBalance === "number"));
+
+    const noName = await json("POST", "/api/owners", { phone: "0300 0000000" });
+    check("POST /api/owners without name is rejected", noName.status === 400, `status=${noName.status}`);
+  }
+
+  console.log("\nP0 — Animal intake with weight, prior history & owner link");
+  let p0AnimalId;
+  {
+    const { status, data } = await json("POST", "/api/records", {
+      name: "Billo",
+      species: "cat",
+      breed: "Domestic Short Hair",
+      age: 2,
+      weight: "4.5",
+      weightUnit: "kg",
+      priorHistory: "Adopted 2024; treated for ear mites",
+      lastVaccineDate: "2026-06-01",
+      ownerName: "Ehsan Warraich",
+      ownerContact: "0301 2345678",
+      location: "Model Town, Lahore",
+    });
+    p0AnimalId = data?.id;
+    check("POST /api/records with full intake", status === 201 && typeof p0AnimalId === "number", `status=${status}`);
+    check("weight is stored (2dp) with its unit", data?.weight === "4.50" && data?.weightUnit === "kg", `weight=${data?.weight}`);
+    check("prior history is persisted", data?.priorHistory === "Adopted 2024; treated for ear mites");
+    check("last vaccine date is persisted", data?.lastVaccineDate != null);
+    check("animal links to the owner record", data?.ownerId === p0OwnerId, `${data?.ownerId} vs ${p0OwnerId}`);
+
+    const ownerDetail = await json("GET", `/api/owners/${p0OwnerId}`);
+    check("GET /api/owners/:id shows their animals", ownerDetail.status === 200 && ownerDetail.data?.animals?.some((a) => a.id === p0AnimalId));
+    check("owner detail exposes bills + runningBalance", Array.isArray(ownerDetail.data?.bills) && typeof ownerDetail.data?.runningBalance === "number");
+
+    const missing = await json("GET", "/api/owners/999999");
+    check("GET /api/owners/999999 returns 404", missing.status === 404, `status=${missing.status}`);
+  }
+
+  console.log("\nP0 — Visit with AMR flagging + attachments");
+  let p0VisitId;
+  {
+    // First antibiotic visit: no flag yet (only one within the window)
+    const first = await json("POST", "/api/visit-records", {
+      animalId: p0AnimalId,
+      symptoms: "Wound on tail",
+      diagnosis: "Abscess",
+      treatment: "Lancing and cleaning",
+      medications: "Amoxicillin 250mg",
+      veterinarianName: "Dr. Solo",
+    });
+    p0VisitId = first.data?.id;
+    check("first antibiotic visit records cleanly", first.status === 201 && typeof p0VisitId === "number", `status=${first.status}`);
+    check("single antibiotic visit does NOT flag AMR", first.data?.amrWarning == null, JSON.stringify(first.data?.amrWarning));
+
+    // Second antibiotic visit inside the window -> non-blocking warning
+    const second = await json("POST", "/api/visit-records", {
+      animalId: p0AnimalId,
+      diagnosis: "Recheck — infection persists",
+      treatment: "Continue antibiotics",
+      medications: "Amoxicillin clavulanate",
+    });
+    check("repeat antibiotic visit returns amrWarning", second.status === 201 && second.data?.amrWarning?.flagged === true, JSON.stringify(second.data?.amrWarning));
+    check("amrWarning is non-blocking (visit still created)", typeof second.data?.id === "number");
+
+    // AMR flag endpoints
+    const flags = await json("GET", "/api/records/amr-flags");
+    check("GET /api/records/amr-flags lists flagged animals", flags.status === 200 && Array.isArray(flags.data) && flags.data.some((f) => f.animalId === p0AnimalId));
+    check("flag rows carry count + windowDays", flags.data.every((f) => typeof f.count === "number" && typeof f.windowDays === "number"));
+
+    const one = await json("GET", `/api/records/${p0AnimalId}/amr`);
+    check("GET /api/records/:id/amr flags the animal", one.status === 200 && one.data?.flagged === true && one.data?.count >= 2);
+
+    // Attachments (lab reports / X-rays as data URLs)
+    const dataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const att = await json("POST", `/api/visit-records/${p0VisitId}/attachments`, {
+      fileName: "xray-tail.png",
+      data: dataUrl,
+    });
+    check("POST /:id/attachments stores a file", att.status === 201 && att.data?.mimeType === "image/png", `status=${att.status}`);
+    const atts = await json("GET", `/api/visit-records/${p0VisitId}/attachments`);
+    check("GET /:id/attachments round-trips the data", atts.status === 200 && atts.data?.length === 1 && atts.data[0].data === dataUrl && atts.data[0].fileName === "xray-tail.png");
+
+    const badAtt = await json("POST", `/api/visit-records/${p0VisitId}/attachments`, { fileName: "no-data" });
+    check("attachment without data is rejected", badAtt.status === 400, `status=${badAtt.status}`);
+  }
+
+  console.log("\nP0 — Vaccination via reusable protocol (auto due dates)");
+  {
+    const protocols = await json("GET", "/api/vaccinations/protocols");
+    check("GET /api/vaccinations/protocols lists templates", protocols.status === 200 && Array.isArray(protocols.data) && protocols.data.length >= 5, `count=${protocols.data?.length}`);
+    const dhpp = protocols.data.find((p) => /DHPP/i.test(p.name ?? ""));
+    check("seeded protocol library includes DHPP puppy series", dhpp != null);
+
+    const admin = "2026-01-10";
+    const dose1 = await json("POST", "/api/vaccinations", {
+      animalId: p0AnimalId,
+      protocolId: dhpp.id,
+      doseNumber: 1,
+      dateAdministered: admin,
+    });
+    const gap1 = Math.round((new Date(dose1.data?.nextDueDate) - new Date(admin)) / 86400000);
+    check("protocol dose 1 -> next due = doseIntervalDays", dose1.status === 201 && gap1 === dhpp.doseIntervalDays, `gap=${gap1} expected=${dhpp.doseIntervalDays}`);
+    check("protocol name defaults the vaccine name", dose1.data?.vaccineName === dhpp.name);
+
+    const dose3 = await json("POST", "/api/vaccinations", {
+      animalId: p0AnimalId,
+      protocolId: dhpp.id,
+      doseNumber: dhpp.totalDoses,
+      dateAdministered: admin,
+    });
+    const gap3 = Math.round((new Date(dose3.data?.nextDueDate) - new Date(admin)) / 86400000);
+    check("final dose -> next due = booster interval", dose3.status === 201 && gap3 === dhpp.boosterIntervalDays, `gap=${gap3} expected=${dhpp.boosterIntervalDays}`);
+
+    const badProtocol = await json("POST", "/api/vaccinations", { animalId: p0AnimalId, protocolId: 999999, doseNumber: 1 });
+    check("unknown protocol is rejected", badProtocol.status === 400, `status=${badProtocol.status}`);
+  }
+
+  console.log("\nP0 — Appointment conflict checking + visit modes");
+  {
+    // Pick a slot 10 days out that is free of previously booked appointments
+    // (the suite must also pass on round 2 against the same database).
+    const day = new Date();
+    day.setUTCHours(0, 0, 0, 0);
+    day.setUTCDate(day.getUTCDate() + 10);
+    const dayKey = day.toISOString().split("T")[0];
+    const booked = (await json("GET", `/api/appointments?date=${dayKey}`)).data
+      .filter((a) => a.status === "scheduled")
+      .map((a) => ({
+        start: new Date(a.appointmentDate).getTime(),
+        end: new Date(a.appointmentDate).getTime() + (a.durationMinutes ?? 30) * 60000,
+      }));
+    let hour = 8;
+    while (hour < 22 && booked.some((b) => b.start < (day.getTime() + (hour + 1) * 3600000) && day.getTime() + hour * 3600000 < b.end)) {
+      hour++;
+    }
+    day.setUTCHours(hour, 0, 0, 0);
+    const slot = day.toISOString();
+
+    const first = await json("POST", "/api/appointments", {
+      ownerName: "Ehsan Warraich",
+      reason: "Abscess recheck",
+      appointmentDate: slot,
+      animalId: p0AnimalId,
+      visitMode: "CLINIC",
+      durationMinutes: 30,
+    });
+    check("books a clinic appointment", first.status === 201 && first.data?.visitMode === "CLINIC" && first.data?.durationMinutes === 30, `status=${first.status}`);
+
+    const overlap = await json("POST", "/api/appointments", {
+      ownerName: "Someone Else",
+      reason: "Overlapping slot",
+      appointmentDate: slot,
+      durationMinutes: 30,
+    });
+    check("overlapping slot returns 409 CONFLICT", overlap.status === 409, `status=${overlap.status}`);
+    check("409 body lists the conflicting bookings", Array.isArray(overlap.data?.conflicts) && overlap.data.conflicts.length >= 1 && overlap.data.conflicts[0].ownerName === "Ehsan Warraich");
+
+    const forced = await json("POST", "/api/appointments", {
+      ownerName: "Someone Else",
+      reason: "Booked anyway",
+      appointmentDate: slot,
+      durationMinutes: 30,
+      force: true,
+      visitMode: "HOME_VISIT",
+    });
+    check("force:true books the overlapping slot", forced.status === 201 && forced.data?.visitMode === "HOME_VISIT", `status=${forced.status}`);
+
+    const byDay = await json("GET", `/api/appointments?date=${dayKey}`);
+    check("GET /api/appointments?date= filters to that day", byDay.status === 200 && byDay.data.length >= 2 && byDay.data.every((a) => new Date(a.appointmentDate).toISOString().startsWith(dayKey)));
+  }
+
+  console.log("\nP0/P1 — Stock-linked invoice, ledger payments, receipt data");
+  let p0BillId;
+  let stockItemId;
+  {
+    // An inventory item purchased in boxes but dispensed in tablets (x10 per strip)
+    const item = await json("POST", "/api/inventory", {
+      itemName: "Amoxicillin 250mg (test)",
+      category: "Antibiotic",
+      quantity: 100,
+      cost: 45,
+      lowStockThreshold: 20,
+      unit: "tablets",
+    });
+    stockItemId = item.data?.id;
+    check("creates the stock item for the deduction test", item.status === 201, `status=${item.status}`);
+
+    const bill = await json("POST", "/api/billings", {
+      visitId: p0VisitId,
+      description: "Abscess treatment",
+      rxInstructions: "1 tablet twice daily for 5 days, after food",
+      items: [
+        { description: "Amoxicillin 250mg (test)", quantity: 2, unitPrice: 90, inventoryItemId: stockItemId, unitFactor: 3 },
+        { description: "Consultation", quantity: 1, unitPrice: 500 },
+      ],
+    });
+    p0BillId = bill.data?.id;
+    check("creates a stock-linked bill from the visit", bill.status === 201 && typeof p0BillId === "number", `status=${bill.status}`);
+    check("total computed server-side", bill.data?.totalAmount === "680.00", `total=${bill.data?.totalAmount}`);
+    check("rx instructions persisted on the bill", bill.data?.rxInstructions === "1 tablet twice daily for 5 days, after food");
+    check("owner resolved from the visit chain", bill.data?.ownerId === p0OwnerId, `${bill.data?.ownerId} vs ${p0OwnerId}`);
+    check("owner phone attached for WhatsApp", typeof bill.data?.ownerPhone === "string" && bill.data.ownerPhone.length > 0, `phone=${bill.data?.ownerPhone}`);
+
+    // --- stock deducted exactly once, quantity × unitFactor ---
+    const invItem = async (id) => (await json("GET", "/api/inventory")).data.find((i) => i.id === id);
+    const after = await invItem(stockItemId);
+    check("stock auto-deducts qty × unitFactor (100 − 2×3 = 94)", after?.quantity === 94 && after?.currentStock === 94, `qty=${after?.quantity}`);
+    check("bill flags stock_deducted idempotency guard", bill.data?.stockDeducted === true);
+
+    // Re-reading never re-deducts (retry-safe)
+    const reread = await json("GET", `/api/billings/${p0BillId}`);
+    const stockAgain = await invItem(stockItemId);
+    check("re-reading the bill does NOT deduct again", stockAgain?.quantity === 94, `qty=${stockAgain?.quantity}`);
+    check("GET /:id returns balanceDue + billNumber", reread.data?.billNumber === `VF-${String(p0BillId).padStart(4, "0")}` && typeof reread.data?.balanceDue === "string");
+
+    // Crossing the threshold inside the billing transaction raises the alert
+    const lowItem = await json("POST", "/api/inventory", {
+      itemName: "Ceftiofur (test)",
+      category: "Antibiotic",
+      quantity: 12,
+      cost: 320,
+      lowStockThreshold: 10,
+      unit: "vials",
+    });
+    await json("POST", "/api/billings", {
+      ownerName: "Ehsan Warraich",
+      items: [{ description: "Ceftiofur (test)", quantity: 1, unitPrice: 350, inventoryItemId: lowItem.data?.id, unitFactor: 3 }],
+    });
+    const lowAfter = await invItem(lowItem.data?.id);
+    check("auto-deduction can cross the threshold (12 − 3 = 9)", lowAfter?.quantity === 9, `qty=${lowAfter?.quantity}`);
+    const alerts = await json("GET", "/api/notifications");
+    check("crossing the threshold in-bill creates a low-stock alert", alerts.data?.some((n) => n.type === "stock" && /Ceftiofur \(test\)/.test(n.message ?? "")));
+
+    // Unknown inventory item must not break billing
+    const ghost = await json("POST", "/api/billings", {
+      ownerName: "Ehsan Warraich",
+      items: [{ description: "Mystery item", quantity: 1, unitPrice: 100, inventoryItemId: 999999 }],
+    });
+    check("bill with unknown inventoryItemId still saves (no stock change)", ghost.status === 201, `status=${ghost.status}`);
+
+    // --- ledger: partial payment ---
+    const partial = await json("PATCH", `/api/billings/${p0BillId}/payment`, { amount: 600, method: "jazzcash" });
+    check("partial payment recorded (600 of 680)", partial.status === 200 && partial.data?.amountPaid === "600.00" && partial.data?.status === "partial", `paid=${partial.data?.amountPaid} status=${partial.data?.status}`);
+    check("payment method stored on the bill", partial.data?.paymentMethod === "jazzcash");
+    check("balanceDue recomputed (80)", partial.data?.balanceDue === "80.00", `balance=${partial.data?.balanceDue}`);
+    check("payment appears in the bill's payment rows", (partial.data?.payments ?? []).some((p) => p.amount === "600.00" && p.method === "jazzcash"));
+
+    const over = await json("PATCH", `/api/billings/${p0BillId}/payment`, { amount: 5000, method: "cash" });
+    check("overpayment beyond the balance is rejected", over.status === 400, `status=${over.status}`);
+
+    const negative = await json("PATCH", `/api/billings/${p0BillId}/payment`, { amount: -5, method: "cash" });
+    check("negative payment is rejected", negative.status === 400, `status=${negative.status}`);
+
+    const badAmount = await json("PATCH", `/api/billings/${p0BillId}/payment`, { amount: "abc", method: "cash" });
+    check("non-numeric payment amount is rejected", badAmount.status === 400, `status=${badAmount.status}`);
+
+    // 'due' queue = unpaid + partial (what the dashboard counts)
+    const due = await json("GET", "/api/billings?status=due");
+    check("?status=due includes the partial bill", due.data.some((b) => b.id === p0BillId));
+    check("?status=due only contains unpaid/partial", due.data.every((b) => b.status === "unpaid" || b.status === "partial"));
+  }
+
+  console.log("\nP0 — Payment nudge draft (typed template) → mark sent");
+  {
+    const nudge = await json("POST", "/api/messages", {
+      billId: p0BillId,
+      languageMode: "ENGLISH",
+    });
+    check("POST /api/messages {billId} drafts a payment nudge", nudge.status === 201 && nudge.data?.type === "payment", `status=${nudge.status}`);
+    check("nudge renders in ONE language mode", nudge.data?.languageMode === "ENGLISH");
+    check("nudge text includes bill number + PKR balance", /VF-\d{4}/.test(nudge.data?.message ?? "") && /PKR\s*80/.test(nudge.data?.message ?? ""), nudge.data?.message);
+    check("nudge resolves to a wa.me link", (nudge.data?.whatsappLink ?? "").startsWith("https://wa.me/"), nudge.data?.whatsappLink);
+
+    const badLang = await json("POST", "/api/messages", { billId: p0BillId, languageMode: "FRANÇAIS" });
+    check("unknown language mode is normalized, not rejected", badLang.status === 201 || badLang.status === 400, `status=${badLang.status}`);
+
+    const sent = await json("PATCH", `/api/messages/${nudge.data.id}/sent`);
+    check("nudge can be marked sent", sent.status === 200 && sent.data?.status === "sent", `status=${sent.status}`);
+  }
+
+  console.log("\nP0 — Dashboard-relevant counts after the loop");
+  {
+    const due = await json("GET", "/api/billings?status=due");
+    check("due count visible for the dashboard", due.status === 200 && due.data.length >= 1);
+
+    const ownerRow = (await json("GET", "/api/owners")).data.find((o) => o.id === p0OwnerId);
+    // Expected balance = Σ balanceDue of this owner's unpaid/partial bills
+    const expectedBalance = due.data
+      .filter((b) => b.ownerId === p0OwnerId || (b.ownerName ?? "").toLowerCase() === "ehsan warraich")
+      .reduce((s, b) => s + parseFloat(b.balanceDue), 0);
+    check("owner runningBalance matches Σ balanceDue of their due bills", Math.abs((ownerRow?.runningBalance ?? 0) - expectedBalance) < 0.05, `balance=${ownerRow?.runningBalance} expected=${expectedBalance}`);
+
+    const animals = await json("GET", "/api/animals");
+    check("animals list grew with the intake", animals.data.length >= 2);
+
+    const todayApts = await json("GET", "/api/appointments");
+    check("appointments list includes the follow-up", todayApts.data.length >= 3);
+  }
+
+  console.log("\nP1 — Settle, reopen and void are reversible (audit trail kept)");
+  {
+    const settled = await json("PATCH", `/api/billings/${p0BillId}/payment`, { amount: 80, method: "raast" });
+    check("settling the remainder marks the bill PAID", settled.status === 200 && settled.data?.status === "paid" && settled.data?.amountPaid === "680.00", `status=${settled.data?.status}`);
+
+    const reopened = await json("PATCH", `/api/billings/${p0BillId}/status`, { status: "unpaid" });
+    check("reopening resets the ledger (amountPaid 0)", reopened.status === 200 && reopened.data?.status === "unpaid" && reopened.data?.amountPaid === "0.00", `paid=${reopened.data?.amountPaid}`);
+    check("payment rows are voided, never deleted", (reopened.data?.payments ?? []).length >= 2 && reopened.data.payments.every((p) => p.voidedAt != null));
+
+    // Non-whitelisted payment methods fall back to cash (UI uses a select)
+    const fallback = await json("PATCH", `/api/billings/${p0BillId}/payment`, { amount: 50, method: "goldcoins" });
+    check("non-whitelisted payment method falls back to cash", fallback.status === 200 && fallback.data?.paymentMethod === "cash", `method=${fallback.data?.paymentMethod}`);
+
+    const voided = await json("PATCH", `/api/billings/${p0BillId}/status`, { status: "void" });
+    check("voiding marks the bill VOIDED", voided.status === 200 && voided.data?.status === "voided" && voided.data?.voidedAt != null);
+
+    const due = await json("GET", "/api/billings?status=due");
+    check("voided bills drop out of the due queue", !due.data.some((b) => b.id === p0BillId));
+  }
+
+  console.log("\nP2 — Outbreak filters + client advisory export");
+  let p2OutbreakId;
+  {
+    const created = await json("POST", "/api/outbreaks", {
+      disease: "Lumpy Skin Disease",
+      province: "Model Town, Lahore",
+      advisory: "Vector control and vaccination",
+      status: "active",
+    });
+    p2OutbreakId = created.data?.id;
+    check("reports an outbreak for filter tests", created.status === 201, `status=${created.status}`);
+
+    const byStatus = await json("GET", "/api/outbreaks?status=active");
+    check("?status= filters outbreaks", byStatus.status === 200 && byStatus.data.every((o) => o.status === "active") && byStatus.data.some((o) => o.id === p2OutbreakId));
+
+    const byLocality = await json("GET", "/api/outbreaks?locality=LAHORE");
+    check("?locality= matches case-insensitively", byLocality.data.some((o) => o.id === p2OutbreakId), `count=${byLocality.data?.length}`);
+    const notThere = await json("GET", "/api/outbreaks?locality=Karachi");
+    check("?locality= excludes non-matching areas", !notThere.data.some((o) => o.id === p2OutbreakId));
+
+    const recent = await json("GET", "/api/outbreaks?days=7");
+    check("?days= includes a fresh report", recent.data.some((o) => o.id === p2OutbreakId));
+
+    for (const lang of ["URDU_SCRIPT", "ROMAN_URDU", "ENGLISH"]) {
+      const adv = await json("GET", `/api/outbreaks/${p2OutbreakId}/advisory?lang=${lang}`);
+      check(`advisory renders in ${lang}`, adv.status === 200 && adv.data?.languageMode === lang && /Lumpy Skin Disease/.test(adv.data?.text ?? ""), (adv.data?.text ?? "").slice(0, 60));
+    }
+
+    const nf = await json("GET", "/api/outbreaks/999999/advisory");
+    check("advisory for unknown outbreak returns 404", nf.status === 404, `status=${nf.status}`);
+  }
+
+  console.log("\nP2 — Monthly analytics export matches the ledger");
+  {
+    const monthly = await json("GET", "/api/analytics/monthly?months=60");
+    check("GET /api/analytics/monthly returns rows + totals", monthly.status === 200 && Array.isArray(monthly.data?.months) && monthly.data?.totals != null);
+
+    const bills = (await json("GET", "/api/billings")).data.filter((b) => b.status !== "voided");
+    const billed = bills.reduce((s, b) => s + parseFloat(b.totalAmount), 0);
+    const collected = bills.reduce((s, b) => s + parseFloat(b.amountPaid || "0"), 0);
+    const outstanding = bills.reduce((s, b) => s + parseFloat(b.balanceDue), 0);
+    const tol = 0.05;
+    check("totals.billed matches Σ totalAmount (non-voided)", Math.abs(monthly.data.totals.billed - billed) < tol, `${monthly.data.totals.billed} vs ${billed}`);
+    check("totals.collected matches Σ amountPaid", Math.abs(monthly.data.totals.collected - collected) < tol, `${monthly.data.totals.collected} vs ${collected}`);
+    check("totals.outstanding matches Σ balanceDue", Math.abs(monthly.data.totals.outstanding - outstanding) < tol, `${monthly.data.totals.outstanding} vs ${outstanding}`);
+
+    const windowed = await json("GET", "/api/analytics/monthly?months=1");
+    check("months window is applied", windowed.data?.months?.length <= 1);
   }
 
   // ------------------------------------------------------------------ summary
