@@ -2,30 +2,11 @@
  * Owner messaging: WhatsApp deep links (one-tap manual sending, no external
  * account needed) and optional automated sending through the Twilio
  * WhatsApp API (activated by setting the TWILIO_* environment variables).
+ *
+ * Phone normalization and wa.me link building live in shared/format.ts so
+ * the client uses the exact same logic.
  */
-
-/**
- * Normalizes a Pakistani phone number to the digits-only international form
- * WhatsApp expects (e.g. "+92 300 1234567" or "0300 1234567" -> "923001234567").
- * Returns null when the input is not a usable phone number.
- */
-export function normalizePkPhone(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  let digits = raw.replace(/\D/g, "");
-  if (!digits) return null;
-  if (digits.startsWith("00")) digits = digits.slice(2);
-  if (digits.startsWith("0") && digits.length === 11) digits = `92${digits.slice(1)}`; // 03xx -> 923xx
-  else if (digits.length === 10) digits = `92${digits}`; // 3xx... -> 923xx...
-  if (digits.length < 10 || digits.length > 15) return null;
-  return digits;
-}
-
-/** Builds a wa.me deep link that opens WhatsApp with the message pre-filled. */
-export function whatsappLink(rawPhone: string, message: string): string | null {
-  const phone = normalizePkPhone(rawPhone);
-  if (!phone) return null;
-  return `https://wa.me/${phone}?text=${encodeURIComponent(message)}`;
-}
+export { normalizePkPhone, whatsappLink, whatsappShareLink } from "@shared/format";
 
 // ---------------------------------------------------------------------------
 // Optional automatic sending (Twilio WhatsApp API)
@@ -53,6 +34,7 @@ export interface SendResult {
 export async function sendWhatsApp(rawPhone: string, message: string): Promise<SendResult> {
   if (!isTwilioConfigured()) return { sent: false, notConfigured: true };
 
+  const { normalizePkPhone } = await import("@shared/format");
   const phone = normalizePkPhone(rawPhone);
   if (!phone) return { sent: false, error: "Invalid phone number." };
 

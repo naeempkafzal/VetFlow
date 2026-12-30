@@ -2,26 +2,41 @@ import {
   appointments,
   billings,
   billItems,
+  billPayments,
   inventory,
   notifications,
   ownerMessages,
   outbreaks,
+  owners,
+  visitAttachments,
   visitRecords,
   animals,
   vaccinations,
+  vaccineProtocols,
   type Animal,
   type Appointment,
   type BillItem,
+  type BillPayment,
   type Billing,
   type InventoryItem,
   type Notification,
   type Outbreak,
+  type Owner,
   type OwnerMessage,
   type Vaccination,
+  type VaccineProtocol,
+  type VisitAttachment,
   type VisitRecord,
 } from "@shared/schema";
 import { eq, asc, desc, sql, and, gte, lte } from "drizzle-orm";
 import { db, pool, hasDatabase, pingDatabase } from "./db";
+import {
+  balanceDue,
+  computeBillStatus,
+  formatBillNumber,
+  normalizePkPhone,
+  money,
+} from "@shared/format";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -31,26 +46,39 @@ export type NewAnimal = typeof animals.$inferInsert;
 export type NewAppointment = typeof appointments.$inferInsert;
 export type NewInventoryItem = typeof inventory.$inferInsert;
 export type NewVisitRecord = typeof visitRecords.$inferInsert;
+export type NewVisitAttachment = typeof visitAttachments.$inferInsert;
 export type NewVaccination = typeof vaccinations.$inferInsert;
+export type NewVaccineProtocol = typeof vaccineProtocols.$inferInsert;
 export type NewOutbreak = typeof outbreaks.$inferInsert;
+export type NewOwner = typeof owners.$inferInsert;
 export type NewBilling = typeof billings.$inferInsert;
+export type NewBillPayment = typeof billPayments.$inferInsert;
 export type NewNotification = typeof notifications.$inferInsert;
 export type NewOwnerMessage = typeof ownerMessages.$inferInsert;
 
-/** Input line item for creating a bill (total is computed server-side). */
+/**
+ * Input line item for creating a bill. The total is computed server-side;
+ * `inventoryItemId` + `unitFactor` drive the automatic stock deduction
+ * (deducted units = quantity × unitFactor).
+ */
 export interface BillItemInput {
   description: string;
   quantity: number;
   unitPrice: number;
+  inventoryItemId?: number | null;
+  unitFactor?: number | null;
 }
 
-/** A billing together with its line items. */
+/** A billing with its line items and payment ledger, plus computed fields. */
 export interface BillWithItems extends Billing {
   items: BillItem[];
+  payments: BillPayment[];
+  balanceDue: string;
+  billNumber: string;
 }
 
 /** Bill creation input — the total is always computed server-side. */
-export type BillingDraft = Omit<NewBilling, "totalAmount">;
+export type BillingDraft = Omit<NewBilling, "totalAmount" | "amountPaid" | "status">;
 
 export interface InventoryForecast {
   itemId: number;
@@ -64,6 +92,14 @@ export interface InventoryForecast {
 }
 
 export interface IStorage {
+  // Owners
+  getOwners(): Promise<Owner[]>;
+  getOwner(id: number): Promise<Owner | undefined>;
+  createOwner(owner: NewOwner): Promise<Owner>;
+  findOwnerByName(name: string): Promise<Owner | undefined>;
+  findOrCreateOwner(name: string, phone?: string | null, area?: string | null): Promise<Owner>;
+  resolveOwnerContact(ownerId?: number | null, ownerName?: string | null, visitId?: number | null): Promise<string | null>;
+
   // Animals
   getAnimals(): Promise<Animal[]>;
   getAnimal(id: number): Promise<Animal | undefined>;
@@ -82,23 +118,34 @@ export interface IStorage {
 
   // Visits
   getVisitRecords(animalId?: number): Promise<VisitRecord[]>;
+  getVisitRecord(id: number): Promise<VisitRecord | undefined>;
   createVisitRecord(record: NewVisitRecord): Promise<VisitRecord>;
+
+  // Visit attachments
+  createVisitAttachment(visitId: number, attachment: Omit<NewVisitAttachment, "visitId">): Promise<VisitAttachment>;
+  getVisitAttachments(visitId: number): Promise<VisitAttachment[]>;
 
   // Vaccinations
   getVaccinations(animalId?: number): Promise<Vaccination[]>;
   createVaccination(vaccination: NewVaccination): Promise<Vaccination>;
   getVaccinationsDueWithin(days: number): Promise<Vaccination[]>;
 
+  // Vaccine protocols
+  getVaccineProtocols(): Promise<VaccineProtocol[]>;
+  getVaccineProtocol(id: number): Promise<VaccineProtocol | undefined>;
+  createVaccineProtocol(protocol: NewVaccineProtocol): Promise<VaccineProtocol>;
+
   // Outbreaks
   getOutbreaks(): Promise<Outbreak[]>;
   createOutbreak(outbreak: NewOutbreak): Promise<Outbreak>;
   updateOutbreakStatus(id: number, status: string): Promise<Outbreak | undefined>;
 
-  // Billings
+  // Billings (ledger)
   getBillings(): Promise<BillWithItems[]>;
   getBilling(id: number): Promise<BillWithItems | undefined>;
   createBilling(bill: BillingDraft, items: BillItemInput[]): Promise<BillWithItems>;
-  updateBillingStatus(id: number, status: string): Promise<BillWithItems | undefined>;
+  updateBillingStatus(id: number, status: string, method?: string): Promise<BillWithItems | undefined>;
+  addBillPayment(id: number, amount: number, method: string): Promise<BillWithItems | undefined>;
 
   // Notifications
   getPendingNotifications(): Promise<Notification[]>;
@@ -115,6 +162,23 @@ export interface IStorage {
 // ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
+
+/** Starter protocol templates seeded into every empty install. */
+export const DEFAULT_VACCINE_PROTOCOLS: NewVaccineProtocol[] = [
+  { name: "Rabies Vaccine", species: "dog, cat", doseIntervalDays: 0, totalDoses: 1, boosterIntervalDays: 365, notes: "First dose at 12 weeks; annual booster." },
+  { name: "DHPP Puppy Series", species: "dog", doseIntervalDays: 21, totalDoses: 3, boosterIntervalDays: 365, notes: "Core series every 3 weeks (6/10/14 weeks); annual booster after final dose." },
+  { name: "FMD Vaccine", species: "cattle, buffalo", doseIntervalDays: 0, totalDoses: 1, boosterIntervalDays: 180, notes: "Biannual booster in endemic areas." },
+  { name: "HS Vaccine (Hemorrhagic Septicemia)", species: "cattle, buffalo", doseIntervalDays: 0, totalDoses: 1, boosterIntervalDays: 365, notes: "Annual; pre-monsoon dosing advised." },
+  { name: "LSD Vaccine (Lumpy Skin Disease)", species: "cattle, buffalo", doseIntervalDays: 0, totalDoses: 1, boosterIntervalDays: 365, notes: "Annual." },
+];
+
+/** Recomputes the stored status from ledger amounts (never trust stale values). */
+function syncBillStatus(bill: Billing): Billing {
+  return {
+    ...bill,
+    status: computeBillStatus(bill.totalAmount, bill.amountPaid, bill.voidedAt),
+  };
+}
 
 /**
  * Predicts when an inventory item will run out, based on consumption since
@@ -160,6 +224,62 @@ export function computeInventoryForecast(item: InventoryItem): InventoryForecast
 // ---------------------------------------------------------------------------
 
 export class DatabaseStorage implements IStorage {
+  // --- Owners ---
+  async getOwners(): Promise<Owner[]> {
+    return await db!.select().from(owners).orderBy(asc(owners.name));
+  }
+
+  async getOwner(id: number): Promise<Owner | undefined> {
+    const [owner] = await db!.select().from(owners).where(eq(owners.id, id));
+    return owner;
+  }
+
+  async createOwner(insert: NewOwner): Promise<Owner> {
+    const [owner] = await db!.insert(owners).values(insert).returning();
+    return owner;
+  }
+
+  async findOwnerByName(name: string): Promise<Owner | undefined> {
+    const all = await this.getOwners();
+    const needle = name.trim().toLowerCase();
+    return all.find((o) => o.name.trim().toLowerCase() === needle);
+  }
+
+  async findOrCreateOwner(name: string, phone?: string | null, area?: string | null): Promise<Owner> {
+    const wanted = normalizePkPhone(phone);
+    const all = await this.getOwners();
+    if (wanted) {
+      const byPhone = all.find((o) => normalizePkPhone(o.phone) === wanted);
+      if (byPhone) return byPhone;
+    }
+    const needle = name.trim().toLowerCase();
+    const byName = all.find((o) => o.name.trim().toLowerCase() === needle);
+    if (byName) return byName;
+    return await this.createOwner({ name: name.trim(), phone: phone ?? null, area: area ?? null });
+  }
+
+  async resolveOwnerContact(ownerId?: number | null, ownerName?: string | null, visitId?: number | null): Promise<string | null> {
+    if (ownerId) {
+      const owner = await this.getOwner(ownerId);
+      if (owner?.phone) return owner.phone;
+    }
+    if (visitId) {
+      const visit = await this.getVisitRecord(visitId);
+      if (visit) {
+        const animal = await this.getAnimal(visit.animalId);
+        if (animal?.ownerContact) return animal.ownerContact;
+      }
+    }
+    if (ownerName) {
+      const owner = await this.findOwnerByName(ownerName);
+      if (owner?.phone) return owner.phone;
+      const all = await this.getAnimals();
+      const animal = all.find((a) => (a.ownerName ?? "").trim().toLowerCase() === ownerName.trim().toLowerCase());
+      if (animal?.ownerContact) return animal.ownerContact;
+    }
+    return null;
+  }
+
   // --- Animals ---
   async getAnimals(): Promise<Animal[]> {
     return await db!.select().from(animals).orderBy(asc(animals.name));
@@ -224,17 +344,27 @@ export class DatabaseStorage implements IStorage {
     if (amount <= 0) throw new Error("Deduction amount must be a positive number");
     if (existing.quantity - amount < 0) throw new Error(`Cannot deduct ${amount}: only ${existing.quantity} in stock`);
 
+    return await this.applyStockDeduction(id, amount);
+  }
+
+  /**
+   * Deducts stock, clamping at zero (billing must never fail because stock
+   * drifted). Creates a low-stock notification when the threshold is crossed.
+   */
+  private async applyStockDeduction(id: number, amount: number): Promise<InventoryItem> {
+    const existing = await this.getInventoryItem(id);
+    if (!existing) throw new Error("Inventory item not found");
+
     const [item] = await db!
       .update(inventory)
       .set({
-        quantity: sql`${inventory.quantity} - ${amount}`,
-        currentStock: sql`${inventory.currentStock} - ${amount}`,
+        quantity: sql`GREATEST(0, ${inventory.quantity} - ${Math.round(amount * 100) / 100})`,
+        currentStock: sql`GREATEST(0, ${inventory.currentStock} - ${Math.round(amount * 100) / 100})`,
         lastUpdated: new Date(),
       })
       .where(eq(inventory.id, id))
       .returning();
 
-    // Alert only when this deduction crosses the threshold (no spam).
     const wasAboveThreshold = existing.quantity > existing.lowStockThreshold;
     if (wasAboveThreshold && item.quantity <= item.lowStockThreshold) {
       await this.createNotification({
@@ -259,9 +389,31 @@ export class DatabaseStorage implements IStorage {
     return await db!.select().from(visitRecords).orderBy(desc(visitRecords.visitDate));
   }
 
+  async getVisitRecord(id: number): Promise<VisitRecord | undefined> {
+    const [record] = await db!.select().from(visitRecords).where(eq(visitRecords.id, id));
+    return record;
+  }
+
   async createVisitRecord(insert: NewVisitRecord): Promise<VisitRecord> {
     const [rec] = await db!.insert(visitRecords).values(insert).returning();
     return rec;
+  }
+
+  // --- Visit attachments ---
+  async createVisitAttachment(visitId: number, attachment: Omit<NewVisitAttachment, "visitId">): Promise<VisitAttachment> {
+    const [row] = await db!
+      .insert(visitAttachments)
+      .values({ ...attachment, visitId })
+      .returning();
+    return row;
+  }
+
+  async getVisitAttachments(visitId: number): Promise<VisitAttachment[]> {
+    return await db!
+      .select()
+      .from(visitAttachments)
+      .where(eq(visitAttachments.visitId, visitId))
+      .orderBy(asc(visitAttachments.id));
   }
 
   // --- Vaccinations ---
@@ -291,6 +443,21 @@ export class DatabaseStorage implements IStorage {
       .where(and(gte(vaccinations.nextDueDate, from), lte(vaccinations.nextDueDate, to)));
   }
 
+  // --- Vaccine protocols ---
+  async getVaccineProtocols(): Promise<VaccineProtocol[]> {
+    return await db!.select().from(vaccineProtocols).orderBy(asc(vaccineProtocols.name));
+  }
+
+  async getVaccineProtocol(id: number): Promise<VaccineProtocol | undefined> {
+    const [protocol] = await db!.select().from(vaccineProtocols).where(eq(vaccineProtocols.id, id));
+    return protocol;
+  }
+
+  async createVaccineProtocol(insert: NewVaccineProtocol): Promise<VaccineProtocol> {
+    const [protocol] = await db!.insert(vaccineProtocols).values(insert).returning();
+    return protocol;
+  }
+
   // --- Outbreaks ---
   async getOutbreaks(): Promise<Outbreak[]> {
     return await db!.select().from(outbreaks).orderBy(desc(outbreaks.reportedDate));
@@ -310,7 +477,7 @@ export class DatabaseStorage implements IStorage {
     return out;
   }
 
-  // --- Billings ---
+  // --- Billings (ledger) ---
   async getBillings(): Promise<BillWithItems[]> {
     const rows = await db!.select().from(billings).orderBy(desc(billings.createdAt));
     return Promise.all(rows.map((row) => this.withItems(row)));
@@ -321,36 +488,166 @@ export class DatabaseStorage implements IStorage {
     return bill ? this.withItems(bill) : undefined;
   }
 
+  /**
+   * Creates a bill AND, in the same transaction, deducts stock for every
+   * line item linked to an inventory item (deducted units = qty × unitFactor).
+   * The `stock_deducted` flag guards the operation: deduction happens exactly
+   * once, inside the insert transaction — never on retries or re-reads.
+   */
   async createBilling(insert: BillingDraft, items: BillItemInput[]): Promise<BillWithItems> {
     const total = items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
-    const [bill] = await db!
-      .insert(billings)
-      .values({ ...insert, totalAmount: total.toFixed(2), status: insert.status ?? "unpaid" })
-      .returning();
 
-    const savedItems = await db!
-      .insert(billItems)
-      .values(
-        items.map((item) => ({
-          billId: bill.id,
-          description: item.description,
-          quantity: item.quantity,
-          unitPrice: item.unitPrice.toFixed(2),
-        })),
-      )
-      .returning();
+    return db!.transaction(async (tx) => {
+      const [bill] = await tx
+        .insert(billings)
+        .values({
+          ...insert,
+          totalAmount: total.toFixed(2),
+          amountPaid: "0.00",
+          status: "unpaid",
+        })
+        .returning();
 
-    return { ...bill, items: savedItems };
+      const savedItems = await tx
+        .insert(billItems)
+        .values(
+          items.map((item) => ({
+            billId: bill.id,
+            description: item.description,
+            quantity: item.quantity,
+            unitPrice: item.unitPrice.toFixed(2),
+            inventoryItemId: item.inventoryItemId ?? null,
+            unitFactor: (item.unitFactor ?? 1).toFixed(4),
+          })),
+        )
+        .returning();
+
+      // --- transactional stock auto-deduction (P1) ---
+      let deductedAny = false;
+      for (const item of items) {
+        if (!item.inventoryItemId) continue;
+        const [existing] = await tx.select().from(inventory).where(eq(inventory.id, item.inventoryItemId));
+        if (!existing) {
+          console.warn(`⚠️  Billing: inventory item #${item.inventoryItemId} not found — no stock deducted.`);
+          continue;
+        }
+        const units = item.quantity * (item.unitFactor ?? 1);
+        const [updated] = await tx
+          .update(inventory)
+          .set({
+            quantity: sql`GREATEST(0, ${inventory.quantity} - ${Math.round(units * 100) / 100})`,
+            currentStock: sql`GREATEST(0, ${inventory.currentStock} - ${Math.round(units * 100) / 100})`,
+            lastUpdated: new Date(),
+          })
+          .where(eq(inventory.id, item.inventoryItemId))
+          .returning();
+        deductedAny = true;
+
+        const wasAboveThreshold = existing.quantity > existing.lowStockThreshold;
+        if (wasAboveThreshold && updated.quantity <= updated.lowStockThreshold) {
+          await tx.insert(notifications).values({
+            type: "stock",
+            title: "Low Stock Alert",
+            message: `${updated.itemName} is running low (${updated.quantity} ${updated.unit} remaining).`,
+            targetDate: new Date(),
+            isRead: false,
+          });
+        }
+      }
+
+      const [finalBill] = await tx
+        .update(billings)
+        .set({ stockDeducted: deductedAny })
+        .where(eq(billings.id, bill.id))
+        .returning();
+
+      const payments = await tx.select().from(billPayments).where(eq(billPayments.billId, bill.id));
+      return this.decorate(finalBill, savedItems.sort((a, b) => a.id - b.id), payments);
+    });
   }
 
-  async updateBillingStatus(id: number, status: string): Promise<BillWithItems | undefined> {
-    const [bill] = await db!.update(billings).set({ status }).where(eq(billings.id, id)).returning();
-    return bill ? this.withItems(bill) : undefined;
+  async updateBillingStatus(id: number, status: string, method?: string): Promise<BillWithItems | undefined> {
+    if (status === "paid") {
+      const bill = await this.getBilling(id);
+      if (!bill) return undefined;
+      const remaining = balanceDue(bill.totalAmount, bill.amountPaid);
+      if (remaining > 0.005) {
+        return await this.addBillPayment(id, remaining, method || "cash");
+      }
+      return bill;
+    }
+
+    const [row] = await db!
+      .update(billings)
+      .set(
+        status === "void"
+          ? { voidedAt: new Date() }
+          : { voidedAt: null, amountPaid: "0.00", paymentMethod: null },
+      )
+      .where(eq(billings.id, id))
+      .returning();
+    if (!row) return undefined;
+
+    if (status === "unpaid") {
+      // Void the payment rows (ledger is reversible, never destroyed).
+      await db!
+        .update(billPayments)
+        .set({ voidedAt: new Date() })
+        .where(and(eq(billPayments.billId, id), sql`${billPayments.voidedAt} IS NULL`));
+    }
+
+    const bill = await this.getBilling(id);
+    return bill;
+  }
+
+  async addBillPayment(id: number, amount: number, method: string): Promise<BillWithItems | undefined> {
+    const bill = await this.getBilling(id);
+    if (!bill) return undefined;
+
+    const paid = parseFloat(bill.amountPaid);
+    const total = parseFloat(bill.totalAmount);
+    const newPaid = Math.min(total, paid + amount);
+
+    return db!.transaction(async (tx) => {
+      await tx.insert(billPayments).values({ billId: id, amount: amount.toFixed(2), method });
+      await tx
+        .update(billings)
+        .set({
+          amountPaid: newPaid.toFixed(2),
+          paymentMethod: method,
+          voidedAt: null,
+        })
+        .where(eq(billings.id, id));
+
+      const [row] = await tx.select().from(billings).where(eq(billings.id, id));
+      const [status] = await tx
+        .update(billings)
+        .set({ status: computeBillStatus(row.totalAmount, row.amountPaid, row.voidedAt) })
+        .where(eq(billings.id, id))
+        .returning();
+
+      const items = await tx.select().from(billItems).where(eq(billItems.billId, id));
+      const payments = await tx.select().from(billPayments).where(eq(billPayments.billId, id));
+      return this.decorate(status, items.sort((a, b) => a.id - b.id), payments);
+    });
+  }
+
+  /** Attaches items + payments and computes balanceDue / billNumber / status. */
+  private decorate(bill: Billing, items: BillItem[], payments: BillPayment[]): BillWithItems {
+    const synced = syncBillStatus(bill);
+    return {
+      ...synced,
+      items,
+      payments: payments.sort((a, b) => a.id - b.id),
+      balanceDue: money(balanceDue(bill.totalAmount, bill.amountPaid)),
+      billNumber: formatBillNumber(bill.id),
+    };
   }
 
   private async withItems(bill: Billing): Promise<BillWithItems> {
     const items = await db!.select().from(billItems).where(eq(billItems.billId, bill.id));
-    return { ...bill, items: items.sort((a, b) => a.id - b.id) };
+    const payments = await db!.select().from(billPayments).where(eq(billPayments.billId, bill.id));
+    return this.decorate(bill, items.sort((a, b) => a.id - b.id), payments);
   }
 
   // --- Notifications ---
@@ -387,7 +684,11 @@ export class DatabaseStorage implements IStorage {
   async createOwnerMessage(insert: NewOwnerMessage): Promise<OwnerMessage> {
     const [msg] = await db!
       .insert(ownerMessages)
-      .values({ ...insert, status: insert.status ?? "draft" })
+      .values({
+        ...insert,
+        status: insert.status ?? "draft",
+        languageMode: insert.languageMode ?? "URDU_SCRIPT",
+      })
       .returning();
     return msg;
   }
@@ -422,10 +723,14 @@ export class MemStorage implements IStorage {
   private appointments: Appointment[] = [];
   private inventory: InventoryItem[] = [];
   private visits: VisitRecord[] = [];
+  private attachments: VisitAttachment[] = [];
   private vaccinations: Vaccination[] = [];
+  private protocols: VaccineProtocol[] = [];
   private outbreakList: Outbreak[] = [];
+  private ownerList: Owner[] = [];
   private billList: Billing[] = [];
   private billItemList: BillItem[] = [];
+  private billPaymentList: BillPayment[] = [];
   private notificationList: Notification[] = [];
   private ownerMessageList: OwnerMessage[] = [];
   private nextId = 1;
@@ -442,28 +747,33 @@ export class MemStorage implements IStorage {
   private seed() {
     const base = this.createdAt;
 
-    // --- Animals ---
-    this.animals.push(
-      { id: this.id(), name: "Bholi", species: "cow", breed: "Sahiwal", age: 5, ownerName: "Muhammad Aslam", ownerContact: "+92 300 1234567", location: "Punjab" },
-      { id: this.id(), name: "Rani", species: "buffalo", breed: "Nili-Ravi", age: 4, ownerName: "Fatima Bibi", ownerContact: "+92 301 7654321", location: "Punjab" },
-      { id: this.id(), name: "Simba", species: "dog", breed: "German Shepherd", age: 3, ownerName: "Ali Khan", ownerContact: "+92 321 9876543", location: "Islamabad" },
-      { id: this.id(), name: "Mano", species: "cat", breed: "Persian", age: 2, ownerName: "Sana Ahmed", ownerContact: "+92 333 4567890", location: "Karachi" },
-      { id: this.id(), name: "Bakra 12", species: "goat", breed: "Beetal", age: 1, ownerName: "Hassan Raza", ownerContact: "+92 345 1122334", location: "KPK" },
-    );
+    // --- Owners (clients) ---
+    const aslam: Owner = { id: this.id(), name: "Muhammad Aslam", phone: "+92 300 1234567", area: "Punjab", createdAt: base };
+    const fatima: Owner = { id: this.id(), name: "Fatima Bibi", phone: "+92 301 7654321", area: "Punjab", createdAt: base };
+    const ali: Owner = { id: this.id(), name: "Ali Khan", phone: "+92 321 9876543", area: "Islamabad", createdAt: base };
+    const sana: Owner = { id: this.id(), name: "Sana Ahmed", phone: "+92 333 4567890", area: "Karachi", createdAt: base };
+    const hassan: Owner = { id: this.id(), name: "Hassan Raza", phone: "+92 345 1122334", area: "KPK", createdAt: base };
+    this.ownerList.push(aslam, fatima, ali, sana, hassan);
+
+    // --- Animals (linked to owners; ids captured for the rows below) ---
+    const bholi: Animal = { id: this.id(), ownerId: aslam.id, name: "Bholi", species: "cow", breed: "Sahiwal", age: 5, weight: "450.00", weightUnit: "kg", priorHistory: null, lastVaccineDate: null, ownerName: aslam.name, ownerContact: aslam.phone, location: "Punjab" };
+    const rani: Animal = { id: this.id(), ownerId: fatima.id, name: "Rani", species: "buffalo", breed: "Nili-Ravi", age: 4, weight: "380.00", weightUnit: "kg", priorHistory: null, lastVaccineDate: null, ownerName: fatima.name, ownerContact: fatima.phone, location: "Punjab" };
+    const simba: Animal = { id: this.id(), ownerId: ali.id, name: "Simba", species: "dog", breed: "German Shepherd", age: 3, weight: "30.50", weightUnit: "kg", priorHistory: null, lastVaccineDate: null, ownerName: ali.name, ownerContact: ali.phone, location: "Islamabad" };
+    const mano: Animal = { id: this.id(), ownerId: sana.id, name: "Mano", species: "cat", breed: "Persian", age: 2, weight: "4.00", weightUnit: "kg", priorHistory: null, lastVaccineDate: null, ownerName: sana.name, ownerContact: sana.phone, location: "Karachi" };
+    const bakra: Animal = { id: this.id(), ownerId: hassan.id, name: "Bakra 12", species: "goat", breed: "Beetal", age: 1, weight: "35.00", weightUnit: "kg", priorHistory: null, lastVaccineDate: null, ownerName: hassan.name, ownerContact: hassan.phone, location: "KPK" };
+    this.animals.push(bholi, rani, simba, mano, bakra);
 
     // --- Visits ---
-    this.visits.push(
-      { id: this.id(), animalId: 1, visitDate: daysFromNow(-10), symptoms: "Reduced appetite, salivation", diagnosis: "Foot and Mouth Disease (suspected)", treatment: "Supportive care, antiseptic mouth wash", medications: "Meloxicam, B-complex", veterinarianName: "Dr. Naeem", notes: "Isolate animal; recheck in 7 days" },
-      { id: this.id(), animalId: 3, visitDate: daysFromNow(-5), symptoms: "Limping on front-left paw", diagnosis: "Minor paw injury", treatment: "Wound cleaning, bandage", medications: "Antibiotic spray", veterinarianName: "Dr. Ayesha", notes: "Owner advised to limit activity" },
-      { id: this.id(), animalId: 2, visitDate: daysFromNow(-2), symptoms: "Fever, drop in milk yield", diagnosis: "Tick fever (suspected)", treatment: "Antipyretic, fluid therapy", medications: "Oxytetracycline (antibiotic)", veterinarianName: "Dr. Naeem", notes: "Monitor temperature daily" },
-    );
+    const fmdVisit: VisitRecord = { id: this.id(), animalId: bholi.id, visitDate: daysFromNow(-10), symptoms: "Reduced appetite, salivation", diagnosis: "Foot and Mouth Disease (suspected)", treatment: "Supportive care, antiseptic mouth wash", medications: "Meloxicam, B-complex", veterinarianName: "Dr. Naeem", notes: "Isolate animal; recheck in 7 days" };
+    const pawVisit: VisitRecord = { id: this.id(), animalId: simba.id, visitDate: daysFromNow(-5), symptoms: "Limping on front-left paw", diagnosis: "Minor paw injury", treatment: "Wound cleaning, bandage", medications: "Antibiotic spray", veterinarianName: "Dr. Ayesha", notes: "Owner advised to limit activity" };
+    const tickVisit: VisitRecord = { id: this.id(), animalId: rani.id, visitDate: daysFromNow(-2), symptoms: "Fever, drop in milk yield", diagnosis: "Tick fever (suspected)", treatment: "Antipyretic, fluid therapy", medications: "Oxytetracycline (antibiotic)", veterinarianName: "Dr. Naeem", notes: "Monitor temperature daily" };
+    this.visits.push(fmdVisit, pawVisit, tickVisit);
 
     // --- Vaccinations ---
-    this.vaccinations.push(
-      { id: this.id(), animalId: 1, vaccineName: "FMD Vaccine", dateAdministered: daysFromNow(-170), nextDueDate: daysFromNow(-3), administeredBy: "Dr. Naeem" },
-      { id: this.id(), animalId: 2, vaccineName: "HS Vaccine", dateAdministered: daysFromNow(-90), nextDueDate: daysFromNow(5), administeredBy: "Dr. Ayesha" },
-      { id: this.id(), animalId: 3, vaccineName: "Rabies Vaccine", dateAdministered: daysFromNow(-30), nextDueDate: daysFromNow(335), administeredBy: "Dr. Ayesha" },
-    );
+    const fmdVax: Vaccination = { id: this.id(), animalId: bholi.id, vaccineName: "FMD Vaccine", dateAdministered: daysFromNow(-170), nextDueDate: daysFromNow(-3), administeredBy: "Dr. Naeem" };
+    const hsVax: Vaccination = { id: this.id(), animalId: rani.id, vaccineName: "HS Vaccine", dateAdministered: daysFromNow(-90), nextDueDate: daysFromNow(5), administeredBy: "Dr. Ayesha" };
+    const rabiesVax: Vaccination = { id: this.id(), animalId: simba.id, vaccineName: "Rabies Vaccine", dateAdministered: daysFromNow(-30), nextDueDate: daysFromNow(335), administeredBy: "Dr. Ayesha" };
+    this.vaccinations.push(fmdVax, hsVax, rabiesVax);
 
     // --- Inventory ---
     const stockedAt = new Date(base.getTime() - 30 * 24 * 60 * 60 * 1000); // 30 days ago
@@ -474,17 +784,16 @@ export class MemStorage implements IStorage {
       { id: this.id(), itemName: "Ivermectin Pour-On", category: "Medicine", currentStock: 32, unit: "bottles", minStockLevel: 12, lastUpdated: stockedAt, cost: "890.00", quantity: 32, lowStockThreshold: 12, initialStock: 40 },
     );
 
-    // --- Appointments ---
+    // --- Appointments (one CLINIC, one HOME_VISIT to showcase both modes) ---
     const todayAt = (h: number) => {
       const d = new Date();
       d.setHours(h, 0, 0, 0);
       return d;
     };
-    this.appointments.push(
-      { id: this.id(), animalId: 2, ownerName: "Fatima Bibi", appointmentDate: todayAt(11), reason: "Follow-up: tick fever", status: "scheduled" },
-      { id: this.id(), animalId: 5, ownerName: "Hassan Raza", appointmentDate: daysFromNow(1), reason: "Deworming", status: "scheduled" },
-      { id: this.id(), animalId: 3, ownerName: "Ali Khan", appointmentDate: daysFromNow(-1), reason: "Bandage change", status: "completed" },
-    );
+    const aptToday: Appointment = { id: this.id(), animalId: rani.id, ownerName: fatima.name, appointmentDate: todayAt(11), reason: "Follow-up: tick fever", status: "scheduled", visitMode: "CLINIC", durationMinutes: 30 };
+    const aptHome: Appointment = { id: this.id(), animalId: bakra.id, ownerName: hassan.name, appointmentDate: daysFromNow(1), reason: "Deworming", status: "scheduled", visitMode: "HOME_VISIT", durationMinutes: 60 };
+    const aptDone: Appointment = { id: this.id(), animalId: simba.id, ownerName: ali.name, appointmentDate: daysFromNow(-1), reason: "Bandage change", status: "completed", visitMode: "CLINIC", durationMinutes: 30 };
+    this.appointments.push(aptToday, aptHome, aptDone);
 
     // --- Outbreaks ---
     this.outbreakList.push(
@@ -494,28 +803,100 @@ export class MemStorage implements IStorage {
 
     // --- Notifications ---
     this.notificationList.push(
-      { id: this.id(), type: "vaccine", title: "Vaccination Due", message: "Bholi (Cow #1) needs FMD Vaccine booster", targetDate: daysFromNow(-3), isRead: false },
+      { id: this.id(), type: "vaccine", title: "Vaccination Due", message: `Bholi (cow #${bholi.id}) needs FMD Vaccine booster`, targetDate: daysFromNow(-3), isRead: false },
       { id: this.id(), type: "stock", title: "Low Stock Alert", message: "FMD Vaccine is running low (8 doses remaining).", targetDate: new Date(), isRead: false },
     );
 
     // --- Bills (one paid, one unpaid so the dashboard alert is visible) ---
-    const paidBill: Billing = { id: this.id(), visitId: 3, ownerName: "Ali Khan", description: "Paw injury treatment", totalAmount: "1500.00", status: "paid", createdAt: daysFromNow(-1) };
-    const unpaidBill: Billing = { id: this.id(), visitId: 2, ownerName: "Fatima Bibi", description: "Tick fever follow-up", totalAmount: "2350.00", status: "unpaid", createdAt: daysFromNow(0) };
+    const paidBill: Billing = {
+      id: this.id(), visitId: pawVisit.id, ownerId: ali.id, ownerName: ali.name, description: "Paw injury treatment",
+      totalAmount: "1500.00", amountPaid: "1500.00", paymentMethod: "cash", rxInstructions: "Apply spray twice daily for 5 days.",
+      status: "paid", stockDeducted: false, voidedAt: null, createdAt: daysFromNow(-1),
+    };
+    const unpaidBill: Billing = {
+      id: this.id(), visitId: tickVisit.id, ownerId: fatima.id, ownerName: fatima.name, description: "Tick fever follow-up",
+      totalAmount: "2350.00", amountPaid: "0.00", paymentMethod: null, rxInstructions: null,
+      status: "unpaid", stockDeducted: false, voidedAt: null, createdAt: daysFromNow(0),
+    };
     this.billList.push(paidBill, unpaidBill);
     this.billItemList.push(
-      { id: this.id(), billId: paidBill.id, description: "Wound cleaning and bandage", quantity: 1, unitPrice: "800.00" },
-      { id: this.id(), billId: paidBill.id, description: "Antibiotic spray", quantity: 1, unitPrice: "450.00" },
-      { id: this.id(), billId: paidBill.id, description: "Consultation", quantity: 1, unitPrice: "250.00" },
-      { id: this.id(), billId: unpaidBill.id, description: "Oxytetracycline injection", quantity: 2, unitPrice: "350.00" },
-      { id: this.id(), billId: unpaidBill.id, description: "IV fluids", quantity: 1, unitPrice: "1200.00" },
-      { id: this.id(), billId: unpaidBill.id, description: "Consultation", quantity: 1, unitPrice: "250.00" },
+      { id: this.id(), billId: paidBill.id, description: "Wound cleaning and bandage", quantity: 1, unitPrice: "800.00", inventoryItemId: null, unitFactor: "1.0000" },
+      { id: this.id(), billId: paidBill.id, description: "Antibiotic spray", quantity: 1, unitPrice: "450.00", inventoryItemId: null, unitFactor: "1.0000" },
+      { id: this.id(), billId: paidBill.id, description: "Consultation", quantity: 1, unitPrice: "250.00", inventoryItemId: null, unitFactor: "1.0000" },
+      { id: this.id(), billId: unpaidBill.id, description: "Oxytetracycline injection", quantity: 2, unitPrice: "350.00", inventoryItemId: null, unitFactor: "1.0000" },
+      { id: this.id(), billId: unpaidBill.id, description: "IV fluids", quantity: 1, unitPrice: "1200.00", inventoryItemId: null, unitFactor: "1.0000" },
+      { id: this.id(), billId: unpaidBill.id, description: "Consultation", quantity: 1, unitPrice: "250.00", inventoryItemId: null, unitFactor: "1.0000" },
+    );
+    this.billPaymentList.push(
+      { id: this.id(), billId: paidBill.id, amount: "1500.00", method: "cash", paidAt: daysFromNow(-1), voidedAt: null },
     );
 
-    // --- Owner messages (WhatsApp outbox drafts) ---
+    // --- Owner messages (WhatsApp outbox drafts; dedupe keys match seed rows) ---
     this.ownerMessageList.push(
-      { id: this.id(), animalId: 2, ownerName: "Fatima Bibi", phone: "+92 301 7654321", type: "appointment", message: "یاد دہانی: آپ کے جانور کی اپائنٹمنٹ کل سوالی حوالے آج 11 بجے مقرر ہے۔ براہ کرم وقت پر پہنچیں۔ - VetFlow", status: "draft", dedupeKey: `owner-apt-2`, createdAt: this.createdAt, sentAt: null },
-      { id: this.id(), animalId: 1, ownerName: "Muhammad Aslam", phone: "+92 300 1234567", type: "vaccination", message: "محترم محمد عصلم، آپ کے جانور 'بھولی' کی FMD ویکسین کی اگلی خوراک اس ہفتے مقرر ہے۔ براہ کرم اپائنٹمنٹ کروائیں۔ - VetFlow", status: "draft", dedupeKey: "owner-vax-1", createdAt: this.createdAt, sentAt: null },
+      { id: this.id(), animalId: rani.id, billId: null, ownerName: fatima.name, phone: fatima.phone!, type: "appointment", message: "یاد دہانی: آپ کی 'Follow-up: tick fever' کی اپائنٹمنٹ آج 11:00 بجے مقرر ہے۔ براہِ کرم وقت پر پہنچیں۔ — VetFlow", status: "draft", languageMode: "URDU_SCRIPT", dedupeKey: `owner-apt-${aptToday.id}`, createdAt: base, sentAt: null },
+      { id: this.id(), animalId: bholi.id, billId: null, ownerName: aslam.name, phone: aslam.phone!, type: "vaccination", message: "محترم محمد اسلم، آپ کے جانور 'بھولی' کی FMD ویکسین کا وقت ہو گیا ہے۔ براہِ کرم اپائنٹمنٹ کروائیں۔ — VetFlow", status: "draft", languageMode: "URDU_SCRIPT", dedupeKey: `owner-vax-${fmdVax.id}`, createdAt: base, sentAt: null },
+      { id: this.id(), animalId: null, billId: unpaidBill.id, ownerName: fatima.name, phone: fatima.phone!, type: "payment", message: `محترم فاطمہ بی بی، آپ کا بل ${formatBillNumber(unpaidBill.id)} کی ادائیگی باقی ہے: PKR 2,350۔ براہِ کرم جلد ادائیگی مکمل کریں۔ شکریہ۔ — VetFlow`, status: "draft", languageMode: "URDU_SCRIPT", dedupeKey: `payment-nudge-${unpaidBill.id}`, createdAt: base, sentAt: null },
     );
+  }
+
+  // --- Owners ---
+  async getOwners(): Promise<Owner[]> {
+    return [...this.ownerList].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async getOwner(id: number): Promise<Owner | undefined> {
+    return this.ownerList.find((o) => o.id === id);
+  }
+
+  async createOwner(insert: NewOwner): Promise<Owner> {
+    const owner: Owner = {
+      area: insert.area ?? null,
+      phone: insert.phone ?? null,
+      createdAt: insert.createdAt ?? new Date(),
+      ...insert,
+      id: this.id(),
+    };
+    this.ownerList.push(owner);
+    return owner;
+  }
+
+  async findOwnerByName(name: string): Promise<Owner | undefined> {
+    const needle = name.trim().toLowerCase();
+    return this.ownerList.find((o) => o.name.trim().toLowerCase() === needle);
+  }
+
+  async findOrCreateOwner(name: string, phone?: string | null, area?: string | null): Promise<Owner> {
+    const wanted = normalizePkPhone(phone);
+    if (wanted) {
+      const byPhone = this.ownerList.find((o) => normalizePkPhone(o.phone) === wanted);
+      if (byPhone) return byPhone;
+    }
+    const needle = name.trim().toLowerCase();
+    const byName = this.ownerList.find((o) => o.name.trim().toLowerCase() === needle);
+    if (byName) return byName;
+    return this.createOwner({ name: name.trim(), phone: phone ?? null, area: area ?? null });
+  }
+
+  async resolveOwnerContact(ownerId?: number | null, ownerName?: string | null, visitId?: number | null): Promise<string | null> {
+    if (ownerId) {
+      const owner = this.ownerList.find((o) => o.id === ownerId);
+      if (owner?.phone) return owner.phone;
+    }
+    if (visitId) {
+      const visit = this.visits.find((v) => v.id === visitId);
+      if (visit) {
+        const animal = this.animals.find((a) => a.id === visit.animalId);
+        if (animal?.ownerContact) return animal.ownerContact;
+      }
+    }
+    if (ownerName) {
+      const needle = ownerName.trim().toLowerCase();
+      const owner = this.ownerList.find((o) => o.name.trim().toLowerCase() === needle);
+      if (owner?.phone) return owner.phone;
+      const animal = this.animals.find((a) => (a.ownerName ?? "").trim().toLowerCase() === needle);
+      if (animal?.ownerContact) return animal.ownerContact;
+    }
+    return null;
   }
 
   // --- Animals ---
@@ -530,8 +911,13 @@ export class MemStorage implements IStorage {
   async createAnimal(insert: NewAnimal): Promise<Animal> {
     const animal: Animal = {
       ...insert,
+      ownerId: insert.ownerId ?? null,
       breed: insert.breed ?? null,
       age: insert.age ?? null,
+      weight: insert.weight ?? null,
+      weightUnit: insert.weightUnit ?? "kg",
+      priorHistory: insert.priorHistory ?? null,
+      lastVaccineDate: insert.lastVaccineDate ?? null,
       ownerContact: insert.ownerContact ?? null,
       location: insert.location ?? null,
       id: this.id(),
@@ -550,6 +936,8 @@ export class MemStorage implements IStorage {
   async createAppointment(insert: NewAppointment): Promise<Appointment> {
     const appointment: Appointment = {
       status: "scheduled",
+      visitMode: "CLINIC",
+      durationMinutes: 30,
       ...insert,
       animalId: insert.animalId ?? null,
       id: this.id(),
@@ -628,6 +1016,10 @@ export class MemStorage implements IStorage {
     );
   }
 
+  async getVisitRecord(id: number): Promise<VisitRecord | undefined> {
+    return this.visits.find((v) => v.id === id);
+  }
+
   async createVisitRecord(insert: NewVisitRecord): Promise<VisitRecord> {
     const record: VisitRecord = {
       ...insert,
@@ -640,6 +1032,22 @@ export class MemStorage implements IStorage {
     };
     this.visits.push(record);
     return record;
+  }
+
+  // --- Visit attachments ---
+  async createVisitAttachment(visitId: number, attachment: Omit<NewVisitAttachment, "visitId">): Promise<VisitAttachment> {
+    const row: VisitAttachment = {
+      ...attachment,
+      visitId,
+      createdAt: new Date(),
+      id: this.id(),
+    };
+    this.attachments.push(row);
+    return row;
+  }
+
+  async getVisitAttachments(visitId: number): Promise<VisitAttachment[]> {
+    return this.attachments.filter((a) => a.visitId === visitId).sort((a, b) => a.id - b.id);
   }
 
   // --- Vaccinations ---
@@ -672,6 +1080,29 @@ export class MemStorage implements IStorage {
     });
   }
 
+  // --- Vaccine protocols ---
+  async getVaccineProtocols(): Promise<VaccineProtocol[]> {
+    return [...this.protocols].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async getVaccineProtocol(id: number): Promise<VaccineProtocol | undefined> {
+    return this.protocols.find((p) => p.id === id);
+  }
+
+  async createVaccineProtocol(insert: NewVaccineProtocol): Promise<VaccineProtocol> {
+    const protocol: VaccineProtocol = {
+      species: insert.species ?? null,
+      doseIntervalDays: insert.doseIntervalDays ?? 0,
+      totalDoses: insert.totalDoses ?? 1,
+      boosterIntervalDays: insert.boosterIntervalDays ?? 365,
+      notes: insert.notes ?? null,
+      ...insert,
+      id: this.id(),
+    };
+    this.protocols.push(protocol);
+    return protocol;
+  }
+
   // --- Outbreaks ---
   async getOutbreaks(): Promise<Outbreak[]> {
     return [...this.outbreakList].sort(
@@ -699,7 +1130,7 @@ export class MemStorage implements IStorage {
     return outbreak;
   }
 
-  // --- Billings ---
+  // --- Billings (ledger) ---
   async getBillings(): Promise<BillWithItems[]> {
     return [...this.billList]
       .sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime())
@@ -716,8 +1147,14 @@ export class MemStorage implements IStorage {
     const bill: Billing = {
       status: "unpaid",
       createdAt: new Date(),
+      amountPaid: "0.00",
+      paymentMethod: null,
+      rxInstructions: insert.rxInstructions ?? null,
+      voidedAt: null,
+      ownerId: insert.ownerId ?? null,
       ...insert,
       totalAmount: total.toFixed(2),
+      stockDeducted: false,
       id: this.id(),
     } as Billing;
     this.billList.push(bill);
@@ -727,22 +1164,97 @@ export class MemStorage implements IStorage {
       description: item.description,
       quantity: item.quantity,
       unitPrice: item.unitPrice.toFixed(2),
+      inventoryItemId: item.inventoryItemId ?? null,
+      unitFactor: (item.unitFactor ?? 1).toFixed(4),
     }));
     this.billItemList.push(...savedItems);
+
+    // --- stock auto-deduction (mirrors the DB transaction; clamps at zero) ---
+    let deductedAny = false;
+    for (const item of items) {
+      if (!item.inventoryItemId) continue;
+      const existing = this.inventory.find((i) => i.id === item.inventoryItemId);
+      if (!existing) {
+        console.warn(`⚠️  Billing: inventory item #${item.inventoryItemId} not found — no stock deducted.`);
+        continue;
+      }
+      const units = item.quantity * (item.unitFactor ?? 1);
+      const wasAbove = existing.quantity > existing.lowStockThreshold;
+      existing.quantity = Math.max(0, existing.quantity - units);
+      existing.currentStock = Math.max(0, existing.currentStock - units);
+      existing.lastUpdated = new Date();
+      deductedAny = true;
+
+      if (wasAbove && existing.quantity <= existing.lowStockThreshold) {
+        await this.createNotification({
+          type: "stock",
+          title: "Low Stock Alert",
+          message: `${existing.itemName} is running low (${existing.quantity} ${existing.unit} remaining).`,
+          targetDate: new Date(),
+        });
+      }
+    }
+    bill.stockDeducted = deductedAny;
+
     return this.withItems(bill);
   }
 
-  async updateBillingStatus(id: number, status: string): Promise<BillWithItems | undefined> {
+  async updateBillingStatus(id: number, status: string, method?: string): Promise<BillWithItems | undefined> {
+    if (status === "paid") {
+      const bill = this.billList.find((b) => b.id === id);
+      if (!bill) return undefined;
+      const remaining = balanceDue(bill.totalAmount, bill.amountPaid);
+      if (remaining > 0.005) {
+        return this.addBillPayment(id, remaining, method || "cash");
+      }
+      return this.withItems(bill);
+    }
+
     const bill = this.billList.find((b) => b.id === id);
     if (!bill) return undefined;
-    bill.status = status;
+
+    if (status === "void") {
+      bill.voidedAt = new Date();
+    } else {
+      // 'unpaid': void the payment rows (reversible, never destroyed) + unvoid
+      bill.voidedAt = null;
+      bill.amountPaid = "0.00";
+      bill.paymentMethod = null;
+      for (const p of this.billPaymentList) {
+        if (p.billId === id && !p.voidedAt) p.voidedAt = new Date();
+      }
+    }
+    return this.withItems(bill);
+  }
+
+  async addBillPayment(id: number, amount: number, method: string): Promise<BillWithItems | undefined> {
+    const bill = this.billList.find((b) => b.id === id);
+    if (!bill) return undefined;
+
+    const paid = parseFloat(bill.amountPaid);
+    const total = parseFloat(bill.totalAmount);
+    this.billPaymentList.push({
+      id: this.id(),
+      billId: id,
+      amount: amount.toFixed(2),
+      method,
+      paidAt: new Date(),
+      voidedAt: null,
+    });
+    bill.amountPaid = Math.min(total, paid + amount).toFixed(2);
+    bill.paymentMethod = method;
+    bill.voidedAt = null;
     return this.withItems(bill);
   }
 
   private withItems(bill: Billing): BillWithItems {
+    const synced = syncBillStatus(bill);
     return {
-      ...bill,
+      ...synced,
       items: this.billItemList.filter((i) => i.billId === bill.id).sort((a, b) => a.id - b.id),
+      payments: this.billPaymentList.filter((p) => p.billId === bill.id).sort((a, b) => a.id - b.id),
+      balanceDue: money(balanceDue(bill.totalAmount, bill.amountPaid)),
+      billNumber: formatBillNumber(bill.id),
     };
   }
 
@@ -782,8 +1294,10 @@ export class MemStorage implements IStorage {
   async createOwnerMessage(insert: NewOwnerMessage): Promise<OwnerMessage> {
     const message: OwnerMessage = {
       animalId: null,
+      billId: null,
       ownerName: null,
       status: "draft",
+      languageMode: "URDU_SCRIPT",
       dedupeKey: null,
       createdAt: new Date(),
       sentAt: null,
@@ -838,6 +1352,7 @@ export async function initStorage(): Promise<IStorage> {
       storage = new DatabaseStorage();
       storageMode = "postgres";
       console.log("🗄️  Storage: PostgreSQL (persistent)");
+      await seedDefaultProtocols(storage);
       return storage;
     }
     console.warn("⚠️  DATABASE_URL is set but the database is unreachable — using in-memory storage.");
@@ -846,12 +1361,29 @@ export async function initStorage(): Promise<IStorage> {
   storage = new MemStorage();
   storageMode = "in-memory";
   console.log("🗄️  Storage: in-memory (set a reachable DATABASE_URL for persistence)");
+  await seedDefaultProtocols(storage);
   return storage;
 }
 
+/** Inserts the starter vaccination protocols when the table is empty. */
+async function seedDefaultProtocols(instance: IStorage) {
+  try {
+    const existing = await instance.getVaccineProtocols();
+    if (existing.length === 0) {
+      for (const protocol of DEFAULT_VACCINE_PROTOCOLS) {
+        await instance.createVaccineProtocol(protocol);
+      }
+      console.log(`💉 Seeded ${DEFAULT_VACCINE_PROTOCOLS.length} default vaccine protocols.`);
+    }
+  } catch (err) {
+    console.warn("⚠️  Could not seed vaccine protocols:", (err as Error).message);
+  }
+}
+
 /**
- * Applies the schema on first boot against a fresh database so a brand-new
- * PostgreSQL URL works out of the box (idempotent, mirrors npm run db:init).
+ * Schema lifecycle: a fresh database gets the complete DDL; an existing
+ * database gets the idempotent migration (adds new tables/columns without
+ * touching data).
  */
 async function ensureSchema(pool: NonNullable<typeof import("./db").pool>) {
   try {
@@ -863,6 +1395,9 @@ async function ensureSchema(pool: NonNullable<typeof import("./db").pool>) {
       console.log("🛠️  Empty database detected — creating schema…");
       await pool.query(SCHEMA_SQL);
       console.log("✅ Schema created.");
+    } else {
+      const { MIGRATION_SQL } = await import("./schema-sql");
+      await pool.query(MIGRATION_SQL);
     }
   } catch (err) {
     console.warn("⚠️  Could not verify/create database schema:", (err as Error).message);

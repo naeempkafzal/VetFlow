@@ -38,7 +38,8 @@ export async function createApp(options: { compression?: boolean } = {}) {
       credentials: true,
     }),
   );
-  app.use(express.json({ limit: "1mb" }));
+  // 12mb so visit attachments (lab reports / X-rays as data URLs) upload fine
+  app.use(express.json({ limit: "12mb" }));
   app.use(express.urlencoded({ extended: false }));
 
   // --- Sessions ---
