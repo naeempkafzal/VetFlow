@@ -30,12 +30,40 @@ const pages = [
   { name: "Symptom Checker", path: "/symptoms", nameUr: "علامات چیکر" },
 ];
 
+/** Filter params a page receives when drilled down from the dashboard. */
+export interface PageFilter {
+  scope?: string; // e.g. 'today' | 'overdue' | 'low' | 'unpaid'
+  [key: string]: string | undefined;
+}
+
+/** Appointment prefill passed when spawning a follow-up from a visit. */
+export interface AppointmentPrefill {
+  animalId?: number | null;
+  ownerName?: string | null;
+  reason?: string | null;
+}
+
 const App = () => {
   const [currentPage, setCurrentPage] = useState("/");
   const [language, setLanguage] = useState<"en" | "ur">("en");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [pageFilter, setPageFilter] = useState<PageFilter>({});
+  const [apptPrefill, setApptPrefill] = useState<AppointmentPrefill | null>(null);
 
   const isRTL = language === "ur";
+
+  /** Navigate (optionally with a filter scope for dashboard drill-downs). */
+  const navigate = (page: string, filter: PageFilter = {}) => {
+    setCurrentPage(page);
+    setPageFilter(filter);
+    setMenuOpen(false);
+  };
+
+  /** From the Records page: jump to Appointments with a prefilled follow-up. */
+  const bookFollowUp = (prefill: AppointmentPrefill) => {
+    setApptPrefill(prefill);
+    navigate("/appointments");
+  };
 
   return (
     <div style={{
@@ -48,7 +76,7 @@ const App = () => {
     }}>
       <nav style={{ backgroundColor: "#1e293b", borderBottom: "1px solid #334155" }}>
         <div style={{ maxWidth: "1280px", margin: "0 auto", padding: "0 16px", display: "flex", justifyContent: "space-between", alignItems: "center", minHeight: "64px", gap: "16px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "12px", cursor: "pointer", flexShrink: 0 }} onClick={() => { setCurrentPage("/"); setMenuOpen(false); }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "12px", cursor: "pointer", flexShrink: 0 }} onClick={() => navigate("/")}>
             <div style={{ backgroundColor: "#2563eb", padding: "8px", borderRadius: "8px" }}>🏥</div>
             <div>
               <h1 style={{ fontSize: "18px", fontWeight: "bold", color: "#f1f5f9", margin: 0 }}>VetFlow</h1>
@@ -60,7 +88,7 @@ const App = () => {
             {pages.map((p) => (
               <button
                 key={p.path}
-                onClick={() => setCurrentPage(p.path)}
+                onClick={() => navigate(p.path)}
                 style={{
                   padding: "6px 12px",
                   borderRadius: "6px",
@@ -102,7 +130,7 @@ const App = () => {
             {pages.map((p) => (
               <button
                 key={p.path}
-                onClick={() => { setCurrentPage(p.path); setMenuOpen(false); }}
+                onClick={() => navigate(p.path)}
                 style={{
                   padding: "10px 12px",
                   borderRadius: "6px",
@@ -122,12 +150,20 @@ const App = () => {
       </nav>
 
       <main style={{ flex: 1, backgroundColor: "#0f172a" }}>
-        {currentPage === "/" && <Dashboard language={language} />}
-        {currentPage === "/records" && <Records language={language} />}
-        {currentPage === "/vaccinations" && <Vaccinations language={language} />}
-        {currentPage === "/inventory" && <Inventory language={language} />}
-        {currentPage === "/appointments" && <Appointments language={language} />}
-        {currentPage === "/billing" && <Billing language={language} />}
+        {currentPage === "/" && <Dashboard language={language} onNavigate={navigate} />}
+        {currentPage === "/records" && <Records language={language} onBookFollowUp={bookFollowUp} />}
+        {currentPage === "/vaccinations" && <Vaccinations language={language} filter={pageFilter} onNavigate={navigate} />}
+        {currentPage === "/inventory" && <Inventory language={language} filter={pageFilter} onNavigate={navigate} />}
+        {currentPage === "/appointments" && (
+          <Appointments
+            language={language}
+            filter={pageFilter}
+            onNavigate={navigate}
+            prefill={apptPrefill}
+            onPrefillConsumed={() => setApptPrefill(null)}
+          />
+        )}
+        {currentPage === "/billing" && <Billing language={language} filter={pageFilter} onNavigate={navigate} />}
         {currentPage === "/messages" && <Messages language={language} />}
         {currentPage === "/outbreaks" && <Outbreaks language={language} />}
         {currentPage === "/analytics" && <Analytics language={language} />}
