@@ -1,7 +1,6 @@
-@import "tailwindcss";
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
 @import url('https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;700&display=swap');
-
+@import "tailwindcss";
 :root {
   --background: 15 23 42; /* Matches #0f172a */
   --foreground: 241 245 249;
@@ -77,5 +76,23 @@
 
   .font-urdu {
     font-family: 'Noto Nastaliq Urdu', serif;
+  }
+}
+/* Responsive navigation: hamburger below 1024px, full nav above */
+@media (max-width: 1023px) {
+  .nav-desktop {
+    display: none !important;
+  }
+  .nav-mobile-toggle {
+    display: inline-flex !important;
+    align-items: center;
+  }
+}
+@media (min-width: 1024px) {
+  .nav-mobile-toggle {
+    display: none !important;
+  }
+  .nav-mobile-menu {
+    display: none !important;
   }
 }

@@ -1,16 +1,16 @@
-import { pgTable, text, serial, integer, timestamp, boolean, numeric, index } from "drizzle-orm/pg-core";
+import { pgTable, text, serial, integer, timestamp, boolean, numeric } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
-import { z } from "zod";
 
 // Animals Table
 export const animals = pgTable("animals", {
   id: serial("id").primaryKey(),
   name: text("name").notNull(),
-  species: text("species").notNull(), 
+  species: text("species").notNull(),
   breed: text("breed"),
   age: integer("age"),
   ownerName: text("owner_name").notNull(),
-  ownerContact: text("owner_contact").notNull(),
+  ownerContact: text("owner_contact"),
+  location: text("location"),
 });
 
 // Medical Visits Table
@@ -18,25 +18,27 @@ export const visitRecords = pgTable("visit_records", {
   id: serial("id").primaryKey(),
   animalId: integer("animal_id").notNull(),
   visitDate: timestamp("visit_date").defaultNow().notNull(),
+  symptoms: text("symptoms"),
   diagnosis: text("diagnosis").notNull(),
   treatment: text("treatment").notNull(),
+  medications: text("medications"),
+  veterinarianName: text("veterinarian_name"),
   notes: text("notes"),
 });
 
-// Inventory Table (Updated with Stock Logic Fields)
+// Inventory Table (with Stock Logic Fields)
 export const inventory = pgTable("inventory", {
   id: serial("id").primaryKey(),
   itemName: text("item_name").notNull(),
   category: text("category"),
-  currentStock: integer("current_stock").notNull().default(0), 
-  unit: text("unit").notNull(),
+  currentStock: integer("current_stock").notNull().default(0),
+  unit: text("unit").notNull().default("pcs"),
   minStockLevel: integer("min_stock_level").notNull().default(5),
   lastUpdated: timestamp("last_updated").defaultNow(),
-  // Keeping existing fields for compatibility
   cost: numeric("cost", { precision: 10, scale: 2 }).notNull(),
-  quantity: integer("quantity").notNull().default(0), 
+  quantity: integer("quantity").notNull().default(0),
   lowStockThreshold: integer("low_stock_threshold").notNull().default(10),
-  initialStock: integer("initial_stock").default(0) // For AI Forecasting
+  initialStock: integer("initial_stock").default(0), // For consumption forecasting
 });
 
 // Vaccinations Table
@@ -54,7 +56,10 @@ export const outbreaks = pgTable("outbreaks", {
   id: serial("id").primaryKey(),
   diseaseName: text("disease_name").notNull(),
   location: text("location").notNull(),
-  status: text("status").notNull(), 
+  province: text("province"),
+  geoCoordinates: text("geo_coordinates"),
+  advisory: text("advisory"),
+  status: text("status").notNull(),
   reportedDate: timestamp("reported_date").defaultNow().notNull(),
   affectedCount: integer("affected_count").default(0),
 });
@@ -69,17 +74,19 @@ export const appointments = pgTable("appointments", {
   status: text("status").notNull().default("scheduled"),
 });
 
-// NEW: Billings Table
+// Billings Table
 export const billings = pgTable("billings", {
   id: serial("id").primaryKey(),
-  visitId: integer("visit_id").notNull().references(() => visitRecords.id, { onDelete: "cascade" }),
+  visitId: integer("visit_id")
+    .notNull()
+    .references(() => visitRecords.id, { onDelete: "cascade" }),
   description: text("description").notNull(),
   totalAmount: numeric("total_amount", { precision: 10, scale: 2 }).notNull(),
   status: text("status").notNull().default("draft"),
   createdAt: timestamp("created_at").defaultNow(),
 });
 
-// NEW: Notifications Table
+// Notifications Table
 export const notifications = pgTable("notifications", {
   id: serial("id").primaryKey(),
   type: text("type").notNull(), // 'vaccine', 'appointment', 'stock'
@@ -89,17 +96,15 @@ export const notifications = pgTable("notifications", {
   isRead: boolean("is_read").default(false),
 });
 
-// Schemas
+// Insert Schemas
 export const insertAnimalSchema = createInsertSchema(animals).omit({ id: true });
 export const insertVisitSchema = createInsertSchema(visitRecords).omit({ id: true });
 export const insertInventorySchema = createInsertSchema(inventory).omit({ id: true });
 export const insertVaccinationSchema = createInsertSchema(vaccinations).omit({ id: true });
 export const insertOutbreakSchema = createInsertSchema(outbreaks).omit({ id: true });
 export const insertAppointmentSchema = createInsertSchema(appointments).omit({ id: true });
-
-// NEW Schemas for Automation
 export const insertBillingsSchema = createInsertSchema(billings).omit({ id: true });
-export const insertNotificationsSchema = createInsertSchema(notifications);
+export const insertNotificationsSchema = createInsertSchema(notifications).omit({ id: true });
 
 // Types
 export type Animal = typeof animals.$inferSelect;
