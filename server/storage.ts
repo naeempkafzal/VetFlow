@@ -1,18 +1,22 @@
 import {
   appointments,
   billings,
+  billItems,
   inventory,
   notifications,
+  ownerMessages,
   outbreaks,
   visitRecords,
   animals,
   vaccinations,
   type Animal,
   type Appointment,
+  type BillItem,
   type Billing,
   type InventoryItem,
   type Notification,
   type Outbreak,
+  type OwnerMessage,
   type Vaccination,
   type VisitRecord,
 } from "@shared/schema";
@@ -31,6 +35,22 @@ export type NewVaccination = typeof vaccinations.$inferInsert;
 export type NewOutbreak = typeof outbreaks.$inferInsert;
 export type NewBilling = typeof billings.$inferInsert;
 export type NewNotification = typeof notifications.$inferInsert;
+export type NewOwnerMessage = typeof ownerMessages.$inferInsert;
+
+/** Input line item for creating a bill (total is computed server-side). */
+export interface BillItemInput {
+  description: string;
+  quantity: number;
+  unitPrice: number;
+}
+
+/** A billing together with its line items. */
+export interface BillWithItems extends Billing {
+  items: BillItem[];
+}
+
+/** Bill creation input — the total is always computed server-side. */
+export type BillingDraft = Omit<NewBilling, "totalAmount">;
 
 export interface InventoryForecast {
   itemId: number;
@@ -75,13 +95,21 @@ export interface IStorage {
   updateOutbreakStatus(id: number, status: string): Promise<Outbreak | undefined>;
 
   // Billings
-  getBillings(): Promise<Billing[]>;
-  createBilling(billing: NewBilling): Promise<Billing>;
+  getBillings(): Promise<BillWithItems[]>;
+  getBilling(id: number): Promise<BillWithItems | undefined>;
+  createBilling(bill: BillingDraft, items: BillItemInput[]): Promise<BillWithItems>;
+  updateBillingStatus(id: number, status: string): Promise<BillWithItems | undefined>;
 
   // Notifications
   getPendingNotifications(): Promise<Notification[]>;
   createNotification(notification: NewNotification): Promise<Notification>;
   markNotificationRead(id: number): Promise<Notification | undefined>;
+
+  // Owner messages (WhatsApp outbox)
+  getOwnerMessages(): Promise<OwnerMessage[]>;
+  createOwnerMessage(message: NewOwnerMessage): Promise<OwnerMessage>;
+  getOwnerMessageByDedupeKey(key: string): Promise<OwnerMessage | undefined>;
+  markOwnerMessageSent(id: number): Promise<OwnerMessage | undefined>;
 }
 
 // ---------------------------------------------------------------------------
@@ -283,13 +311,46 @@ export class DatabaseStorage implements IStorage {
   }
 
   // --- Billings ---
-  async getBillings(): Promise<Billing[]> {
-    return await db!.select().from(billings).orderBy(desc(billings.createdAt));
+  async getBillings(): Promise<BillWithItems[]> {
+    const rows = await db!.select().from(billings).orderBy(desc(billings.createdAt));
+    return Promise.all(rows.map((row) => this.withItems(row)));
   }
 
-  async createBilling(insert: NewBilling): Promise<Billing> {
-    const [bill] = await db!.insert(billings).values(insert).returning();
-    return bill;
+  async getBilling(id: number): Promise<BillWithItems | undefined> {
+    const [bill] = await db!.select().from(billings).where(eq(billings.id, id));
+    return bill ? this.withItems(bill) : undefined;
+  }
+
+  async createBilling(insert: BillingDraft, items: BillItemInput[]): Promise<BillWithItems> {
+    const total = items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
+    const [bill] = await db!
+      .insert(billings)
+      .values({ ...insert, totalAmount: total.toFixed(2), status: insert.status ?? "unpaid" })
+      .returning();
+
+    const savedItems = await db!
+      .insert(billItems)
+      .values(
+        items.map((item) => ({
+          billId: bill.id,
+          description: item.description,
+          quantity: item.quantity,
+          unitPrice: item.unitPrice.toFixed(2),
+        })),
+      )
+      .returning();
+
+    return { ...bill, items: savedItems };
+  }
+
+  async updateBillingStatus(id: number, status: string): Promise<BillWithItems | undefined> {
+    const [bill] = await db!.update(billings).set({ status }).where(eq(billings.id, id)).returning();
+    return bill ? this.withItems(bill) : undefined;
+  }
+
+  private async withItems(bill: Billing): Promise<BillWithItems> {
+    const items = await db!.select().from(billItems).where(eq(billItems.billId, bill.id));
+    return { ...bill, items: items.sort((a, b) => a.id - b.id) };
   }
 
   // --- Notifications ---
@@ -317,6 +378,33 @@ export class DatabaseStorage implements IStorage {
       .returning();
     return notif;
   }
+
+  // --- Owner messages ---
+  async getOwnerMessages(): Promise<OwnerMessage[]> {
+    return await db!.select().from(ownerMessages).orderBy(desc(ownerMessages.createdAt)).limit(200);
+  }
+
+  async createOwnerMessage(insert: NewOwnerMessage): Promise<OwnerMessage> {
+    const [msg] = await db!
+      .insert(ownerMessages)
+      .values({ ...insert, status: insert.status ?? "draft" })
+      .returning();
+    return msg;
+  }
+
+  async getOwnerMessageByDedupeKey(key: string): Promise<OwnerMessage | undefined> {
+    const [msg] = await db!.select().from(ownerMessages).where(eq(ownerMessages.dedupeKey, key));
+    return msg;
+  }
+
+  async markOwnerMessageSent(id: number): Promise<OwnerMessage | undefined> {
+    const [msg] = await db!
+      .update(ownerMessages)
+      .set({ status: "sent", sentAt: new Date() })
+      .where(eq(ownerMessages.id, id))
+      .returning();
+    return msg;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -336,8 +424,10 @@ export class MemStorage implements IStorage {
   private visits: VisitRecord[] = [];
   private vaccinations: Vaccination[] = [];
   private outbreakList: Outbreak[] = [];
-  private billings: Billing[] = [];
+  private billList: Billing[] = [];
+  private billItemList: BillItem[] = [];
   private notificationList: Notification[] = [];
+  private ownerMessageList: OwnerMessage[] = [];
   private nextId = 1;
   private readonly createdAt = new Date();
 
@@ -406,6 +496,25 @@ export class MemStorage implements IStorage {
     this.notificationList.push(
       { id: this.id(), type: "vaccine", title: "Vaccination Due", message: "Bholi (Cow #1) needs FMD Vaccine booster", targetDate: daysFromNow(-3), isRead: false },
       { id: this.id(), type: "stock", title: "Low Stock Alert", message: "FMD Vaccine is running low (8 doses remaining).", targetDate: new Date(), isRead: false },
+    );
+
+    // --- Bills (one paid, one unpaid so the dashboard alert is visible) ---
+    const paidBill: Billing = { id: this.id(), visitId: 3, ownerName: "Ali Khan", description: "Paw injury treatment", totalAmount: "1500.00", status: "paid", createdAt: daysFromNow(-1) };
+    const unpaidBill: Billing = { id: this.id(), visitId: 2, ownerName: "Fatima Bibi", description: "Tick fever follow-up", totalAmount: "2350.00", status: "unpaid", createdAt: daysFromNow(0) };
+    this.billList.push(paidBill, unpaidBill);
+    this.billItemList.push(
+      { id: this.id(), billId: paidBill.id, description: "Wound cleaning and bandage", quantity: 1, unitPrice: "800.00" },
+      { id: this.id(), billId: paidBill.id, description: "Antibiotic spray", quantity: 1, unitPrice: "450.00" },
+      { id: this.id(), billId: paidBill.id, description: "Consultation", quantity: 1, unitPrice: "250.00" },
+      { id: this.id(), billId: unpaidBill.id, description: "Oxytetracycline injection", quantity: 2, unitPrice: "350.00" },
+      { id: this.id(), billId: unpaidBill.id, description: "IV fluids", quantity: 1, unitPrice: "1200.00" },
+      { id: this.id(), billId: unpaidBill.id, description: "Consultation", quantity: 1, unitPrice: "250.00" },
+    );
+
+    // --- Owner messages (WhatsApp outbox drafts) ---
+    this.ownerMessageList.push(
+      { id: this.id(), animalId: 2, ownerName: "Fatima Bibi", phone: "+92 301 7654321", type: "appointment", message: "یاد دہانی: آپ کے جانور کی اپائنٹمنٹ کل سوالی حوالے آج 11 بجے مقرر ہے۔ براہ کرم وقت پر پہنچیں۔ - VetFlow", status: "draft", dedupeKey: `owner-apt-2`, createdAt: this.createdAt, sentAt: null },
+      { id: this.id(), animalId: 1, ownerName: "Muhammad Aslam", phone: "+92 300 1234567", type: "vaccination", message: "محترم محمد عصلم، آپ کے جانور 'بھولی' کی FMD ویکسین کی اگلی خوراک اس ہفتے مقرر ہے۔ براہ کرم اپائنٹمنٹ کروائیں۔ - VetFlow", status: "draft", dedupeKey: "owner-vax-1", createdAt: this.createdAt, sentAt: null },
     );
   }
 
@@ -591,16 +700,50 @@ export class MemStorage implements IStorage {
   }
 
   // --- Billings ---
-  async getBillings(): Promise<Billing[]> {
-    return [...this.billings].sort(
-      (a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime(),
-    );
+  async getBillings(): Promise<BillWithItems[]> {
+    return [...this.billList]
+      .sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime())
+      .map((bill) => this.withItems(bill));
   }
 
-  async createBilling(insert: NewBilling): Promise<Billing> {
-    const billing: Billing = { status: "draft", createdAt: new Date(), ...insert, id: this.id() } as Billing;
-    this.billings.push(billing);
-    return billing;
+  async getBilling(id: number): Promise<BillWithItems | undefined> {
+    const bill = this.billList.find((b) => b.id === id);
+    return bill ? this.withItems(bill) : undefined;
+  }
+
+  async createBilling(insert: BillingDraft, items: BillItemInput[]): Promise<BillWithItems> {
+    const total = items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
+    const bill: Billing = {
+      status: "unpaid",
+      createdAt: new Date(),
+      ...insert,
+      totalAmount: total.toFixed(2),
+      id: this.id(),
+    } as Billing;
+    this.billList.push(bill);
+    const savedItems: BillItem[] = items.map((item) => ({
+      id: this.id(),
+      billId: bill.id,
+      description: item.description,
+      quantity: item.quantity,
+      unitPrice: item.unitPrice.toFixed(2),
+    }));
+    this.billItemList.push(...savedItems);
+    return this.withItems(bill);
+  }
+
+  async updateBillingStatus(id: number, status: string): Promise<BillWithItems | undefined> {
+    const bill = this.billList.find((b) => b.id === id);
+    if (!bill) return undefined;
+    bill.status = status;
+    return this.withItems(bill);
+  }
+
+  private withItems(bill: Billing): BillWithItems {
+    return {
+      ...bill,
+      items: this.billItemList.filter((i) => i.billId === bill.id).sort((a, b) => a.id - b.id),
+    };
   }
 
   // --- Notifications ---
@@ -627,6 +770,40 @@ export class MemStorage implements IStorage {
     const notification = this.notificationList.find((n) => n.id === id);
     if (notification) notification.isRead = true;
     return notification;
+  }
+
+  // --- Owner messages ---
+  async getOwnerMessages(): Promise<OwnerMessage[]> {
+    return [...this.ownerMessageList].sort(
+      (a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime(),
+    );
+  }
+
+  async createOwnerMessage(insert: NewOwnerMessage): Promise<OwnerMessage> {
+    const message: OwnerMessage = {
+      animalId: null,
+      ownerName: null,
+      status: "draft",
+      dedupeKey: null,
+      createdAt: new Date(),
+      sentAt: null,
+      ...insert,
+      id: this.id(),
+    };
+    this.ownerMessageList.push(message);
+    return message;
+  }
+
+  async getOwnerMessageByDedupeKey(key: string): Promise<OwnerMessage | undefined> {
+    return this.ownerMessageList.find((m) => m.dedupeKey === key);
+  }
+
+  async markOwnerMessageSent(id: number): Promise<OwnerMessage | undefined> {
+    const message = this.ownerMessageList.find((m) => m.id === id);
+    if (!message) return undefined;
+    message.status = "sent";
+    message.sentAt = new Date();
+    return message;
   }
 }
 

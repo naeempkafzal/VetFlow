@@ -4,6 +4,8 @@ import Records from "./pages/records";
 import Vaccinations from "./pages/vaccinations";
 import Inventory from "./pages/inventory";
 import Appointments from "./pages/appointments";
+import Billing from "./pages/Billing";
+import Messages from "./pages/Messages";
 import Outbreaks from "./pages/outbreaks";
 import Analytics from "./pages/analytics";
 import NotFound from "./pages/not-found";
@@ -18,6 +20,8 @@ const pages = [
   { name: "Vaccinations", path: "/vaccinations", nameUr: "ویکسین" },
   { name: "Inventory", path: "/inventory", nameUr: "اسٹاک" },
   { name: "Appointments", path: "/appointments", nameUr: "اپائنٹمنٹس" },
+  { name: "Billing", path: "/billing", nameUr: "بلنگ" },
+  { name: "Messages", path: "/messages", nameUr: "پیغامات" },
   { name: "Outbreaks", path: "/outbreaks", nameUr: "پھیلاؤ" },
   { name: "Analytics", path: "/analytics", nameUr: "تجزیہ" },
   { name: "AMR Assessment", path: "/amr", nameUr: "AMR تشخیص" },
@@ -123,6 +127,8 @@ const App = () => {
         {currentPage === "/vaccinations" && <Vaccinations language={language} />}
         {currentPage === "/inventory" && <Inventory language={language} />}
         {currentPage === "/appointments" && <Appointments language={language} />}
+        {currentPage === "/billing" && <Billing language={language} />}
+        {currentPage === "/messages" && <Messages language={language} />}
         {currentPage === "/outbreaks" && <Outbreaks language={language} />}
         {currentPage === "/analytics" && <Analytics language={language} />}
         {currentPage === "/amr" && <AMRAssessment language={language} />}

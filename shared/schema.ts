@@ -77,13 +77,23 @@ export const appointments = pgTable("appointments", {
 // Billings Table
 export const billings = pgTable("billings", {
   id: serial("id").primaryKey(),
-  visitId: integer("visit_id")
-    .notNull()
-    .references(() => visitRecords.id, { onDelete: "cascade" }),
-  description: text("description").notNull(),
+  visitId: integer("visit_id").references(() => visitRecords.id, { onDelete: "cascade" }),
+  ownerName: text("owner_name"),
+  description: text("description"),
   totalAmount: numeric("total_amount", { precision: 10, scale: 2 }).notNull(),
-  status: text("status").notNull().default("draft"),
+  status: text("status").notNull().default("unpaid"),
   createdAt: timestamp("created_at").defaultNow(),
+});
+
+// Bill line items (medicines, consultation, procedures)
+export const billItems = pgTable("bill_items", {
+  id: serial("id").primaryKey(),
+  billId: integer("bill_id")
+    .notNull()
+    .references(() => billings.id, { onDelete: "cascade" }),
+  description: text("description").notNull(),
+  quantity: integer("quantity").notNull().default(1),
+  unitPrice: numeric("unit_price", { precision: 10, scale: 2 }).notNull(),
 });
 
 // Notifications Table
@@ -96,6 +106,20 @@ export const notifications = pgTable("notifications", {
   isRead: boolean("is_read").default(false),
 });
 
+// Owner-facing WhatsApp messages (outbox)
+export const ownerMessages = pgTable("owner_messages", {
+  id: serial("id").primaryKey(),
+  animalId: integer("animal_id"),
+  ownerName: text("owner_name"),
+  phone: text("phone").notNull(),
+  type: text("type").notNull(), // 'vaccination', 'appointment', 'custom'
+  message: text("message").notNull(),
+  status: text("status").notNull().default("draft"), // 'draft' | 'sent'
+  dedupeKey: text("dedupe_key"),
+  createdAt: timestamp("created_at").defaultNow(),
+  sentAt: timestamp("sent_at"),
+});
+
 // Insert Schemas
 export const insertAnimalSchema = createInsertSchema(animals).omit({ id: true });
 export const insertVisitSchema = createInsertSchema(visitRecords).omit({ id: true });
@@ -104,7 +128,9 @@ export const insertVaccinationSchema = createInsertSchema(vaccinations).omit({ i
 export const insertOutbreakSchema = createInsertSchema(outbreaks).omit({ id: true });
 export const insertAppointmentSchema = createInsertSchema(appointments).omit({ id: true });
 export const insertBillingsSchema = createInsertSchema(billings).omit({ id: true });
+export const insertBillItemSchema = createInsertSchema(billItems).omit({ id: true, billId: true });
 export const insertNotificationsSchema = createInsertSchema(notifications).omit({ id: true });
+export const insertOwnerMessageSchema = createInsertSchema(ownerMessages).omit({ id: true });
 
 // Types
 export type Animal = typeof animals.$inferSelect;
@@ -114,4 +140,6 @@ export type Vaccination = typeof vaccinations.$inferSelect;
 export type Outbreak = typeof outbreaks.$inferSelect;
 export type Appointment = typeof appointments.$inferSelect;
 export type Billing = typeof billings.$inferSelect;
+export type BillItem = typeof billItems.$inferSelect;
 export type Notification = typeof notifications.$inferSelect;
+export type OwnerMessage = typeof ownerMessages.$inferSelect;

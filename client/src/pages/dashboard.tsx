@@ -15,6 +15,7 @@ const Dashboard = ({ language }: { language: string }) => {
     appointmentsToday: 0,
     overdueVaccinations: 0,
     lowStockCount: 0,
+    unpaidBills: 0,
   });
   const [health, setHealth] = useState<{ status: string; mode: string } | null>(null);
   const [notifications, setNotifications] = useState<Notification[]>([]);
@@ -36,12 +37,13 @@ const Dashboard = ({ language }: { language: string }) => {
   useEffect(() => {
     const fetchData = async () => {
       try {
-        const [animalsRes, inventoryRes, aptRes, vaxRes, healthRes] = await Promise.all([
+        const [animalsRes, inventoryRes, aptRes, vaxRes, healthRes, billsRes] = await Promise.all([
           fetch("/api/animals"),
           fetch("/api/inventory"),
           fetch("/api/appointments"),
           fetch("/api/vaccinations"),
           fetch("/api/health"),
+          fetch("/api/billings?status=unpaid"),
         ]);
 
         const animals = await animalsRes.json();
@@ -49,6 +51,7 @@ const Dashboard = ({ language }: { language: string }) => {
         const apts = await aptRes.json();
         const vaccines = await vaxRes.json();
         if (healthRes.ok) setHealth(await healthRes.json());
+        const unpaidBills = billsRes.ok ? (await billsRes.json()).length : 0;
 
         // Calculate: Total Animals
         const totalAnimals = animals.length;
@@ -70,7 +73,7 @@ const Dashboard = ({ language }: { language: string }) => {
           i.quantity < (i.lowStockThreshold || 10)
         ).length;
 
-        setStats({ totalAnimals, appointmentsToday, overdueVaccinations, lowStockCount });
+        setStats({ totalAnimals, appointmentsToday, overdueVaccinations, lowStockCount, unpaidBills });
       } catch (error) {
         console.error("Dashboard fetch error:", error);
       }
@@ -111,6 +114,10 @@ const Dashboard = ({ language }: { language: string }) => {
         <div style={{ padding: "16px", backgroundColor: "#1e293b", borderRadius: "8px", border: "1px solid #334155", boxShadow: "0 1px 2px 0 rgb(0 0 0 / 0.3)" }}>
           <p style={{ fontSize: "14px", color: "#cbd5e1" }}>{t("Low Stock Items", "کم اسٹاک اشیاء")}</p>
           <p style={{ fontSize: "24px", fontWeight: "bold", color: "#f1f5f9" }}>{stats.lowStockCount}</p>
+        </div>
+        <div style={{ padding: "16px", backgroundColor: "#1e293b", borderRadius: "8px", border: "1px solid #334155", boxShadow: "0 1px 2px 0 rgb(0 0 0 / 0.3)" }}>
+          <p style={{ fontSize: "14px", color: "#cbd5e1" }}>{t("Unpaid Bills", "ادائیگی باقی بل")}</p>
+          <p style={{ fontSize: "24px", fontWeight: "bold", color: stats.unpaidBills > 0 ? "#fbbf24" : "#f1f5f9" }}>{stats.unpaidBills}</p>
         </div>
       </div>
 

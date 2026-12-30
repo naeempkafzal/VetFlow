@@ -74,11 +74,20 @@ CREATE TABLE IF NOT EXISTS appointments (
 
 CREATE TABLE IF NOT EXISTS billings (
   id SERIAL PRIMARY KEY,
-  visit_id INTEGER NOT NULL REFERENCES visit_records(id) ON DELETE CASCADE,
-  description TEXT NOT NULL,
+  visit_id INTEGER REFERENCES visit_records(id) ON DELETE CASCADE,
+  owner_name TEXT,
+  description TEXT,
   total_amount NUMERIC(10, 2) NOT NULL,
-  status TEXT NOT NULL DEFAULT 'draft',
+  status TEXT NOT NULL DEFAULT 'unpaid',
   created_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS bill_items (
+  id SERIAL PRIMARY KEY,
+  bill_id INTEGER NOT NULL REFERENCES billings(id) ON DELETE CASCADE,
+  description TEXT NOT NULL,
+  quantity INTEGER NOT NULL DEFAULT 1,
+  unit_price NUMERIC(10, 2) NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS notifications (
@@ -88,6 +97,19 @@ CREATE TABLE IF NOT EXISTS notifications (
   message TEXT,
   target_date TIMESTAMP NOT NULL,
   is_read BOOLEAN DEFAULT FALSE
+);
+
+CREATE TABLE IF NOT EXISTS owner_messages (
+  id SERIAL PRIMARY KEY,
+  animal_id INTEGER,
+  owner_name TEXT,
+  phone TEXT NOT NULL,
+  type TEXT NOT NULL,
+  message TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'draft',
+  dedupe_key TEXT,
+  created_at TIMESTAMP DEFAULT NOW(),
+  sent_at TIMESTAMP
 );
 
 CREATE INDEX IF NOT EXISTS idx_visit_records_animal_id ON visit_records (animal_id);

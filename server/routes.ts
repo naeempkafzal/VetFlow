@@ -5,6 +5,8 @@ import vaccinationsRouter from "./routes/vaccinations";
 import appointmentsRouter from "./routes/appointments";
 import outbreaksRouter from "./routes/outbreaks";
 import notificationsRouter from "./routes/notifications";
+import billingsRouter from "./routes/billings";
+import messagesRouter from "./routes/messages";
 import { storageMode } from "./storage";
 
 /**
@@ -24,6 +26,12 @@ import { storageMode } from "./storage";
  *   PATCH     /api/outbreaks/:id/status      - update status
  *   GET       /api/notifications             - pending alerts
  *   PATCH     /api/notifications/:id/read    - mark as read
+ *   GET|POST  /api/billings                   - bills with line items
+ *   GET       /api/billings/:id              - single bill (invoice view)
+ *   PATCH     /api/billings/:id/status        - mark paid / unpaid
+ *   GET|POST  /api/messages                   - owner WhatsApp outbox
+ *   PATCH     /api/messages/:id/sent          - mark message as sent
+ *   POST      /api/messages/:id/send         - auto-send (needs Twilio config)
  *   GET       /api/health                    - service health
  */
 async function registerRoutes(app: Express) {
@@ -37,6 +45,8 @@ async function registerRoutes(app: Express) {
   app.use("/api/appointments", appointmentsRouter);
   app.use("/api/outbreaks", outbreaksRouter);
   app.use("/api/notifications", notificationsRouter);
+  app.use("/api/billings", billingsRouter);
+  app.use("/api/messages", messagesRouter);
 
   app.get("/api/health", (_req, res) => {
     res.json({

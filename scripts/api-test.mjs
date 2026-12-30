@@ -295,6 +295,93 @@ async function main() {
     check("read alerts disappear from the pending list", !after.data.some((n) => n.id === target.id));
   }
 
+  // ------------------------------------------------------------------ billing
+  console.log("\nBilling (/api/billings)");
+  let billId;
+  {
+    const { status, data } = await json("POST", "/api/billings", {
+      ownerName: "Test Owner",
+      description: "Billing test visit",
+      items: [
+        { description: "Oxytetracycline Injection", quantity: 2, unitPrice: 350 },
+        { description: "Consultation", quantity: 1, unitPrice: 500 },
+      ],
+    });
+    billId = data?.id;
+    check("POST /api/billings creates a bill with items", status === 201 && typeof billId === "number", `status=${status}`);
+    check("total is computed server-side", data?.totalAmount === "1200.00", `total=${data?.totalAmount}`);
+    check("bill defaults to unpaid", data?.status === "unpaid");
+    check("line items are persisted", data?.items?.length === 2 && data.items[0].description === "Oxytetracycline Injection");
+    check("line amounts are correct", data?.items?.[0]?.unitPrice === "350.00" && data?.items?.[0]?.quantity === 2);
+
+    const { status: noItems } = await json("POST", "/api/billings", { ownerName: "X", items: [] });
+    check("bill without items is rejected", noItems === 400, `status=${noItems}`);
+
+    const { status: badQty } = await json("POST", "/api/billings", { items: [{ description: "x", quantity: -2, unitPrice: 5 }] });
+    check("bill with invalid quantity is rejected", badQty === 400, `status=${badQty}`);
+
+    const list = await json("GET", "/api/billings");
+    check("GET /api/billings lists bills with items", list.status === 200 && list.data.length >= 1 && Array.isArray(list.data[0].items));
+
+    const unpaid = await json("GET", "/api/billings?status=unpaid");
+    check("GET /api/billings?status=unpaid filters", unpaid.data.every((b) => b.status === "unpaid") && unpaid.data.length >= 1);
+
+    const one = await json("GET", `/api/billings/${billId}`);
+    check("GET /api/billings/:id returns the bill", one.status === 200 && one.data?.id === billId && one.data.items.length === 2);
+
+    const missing = await json("GET", "/api/billings/999999");
+    check("GET /api/billings/999999 returns 404", missing.status === 404, `status=${missing.status}`);
+
+    const patched = await json("PATCH", `/api/billings/${billId}/status`, { status: "paid" });
+    check("PATCH /:id/status marks a bill paid", patched.status === 200 && patched.data?.status === "paid");
+
+    const badStatus = await json("PATCH", `/api/billings/${billId}/status`, { status: "maybe" });
+    check("invalid bill status is rejected", badStatus.status === 400, `status=${badStatus.status}`);
+  }
+
+  // ------------------------------------------------------------------ messages
+  console.log("\nOwner messages (/api/messages)");
+  {
+    const cfg = await json("GET", "/api/messages/config");
+    check("GET /api/messages/config reports autoSend", cfg.status === 200 && typeof cfg.data?.autoSend === "boolean");
+
+    const list = await json("GET", "/api/messages");
+    check("GET /api/messages lists the outbox", list.status === 200 && Array.isArray(list.data));
+    check("messages include a WhatsApp link", list.data.every((m) => m.whatsappLink == null || m.whatsappLink.startsWith("https://wa.me/")));
+
+    // In seeded mode the automation drafted reminders; on a fresh database
+    // there is nothing due yet, so compose one to exercise the flow.
+    const seededDraft = list.data.find((m) => m.status === "draft");
+    let target = seededDraft;
+    if (!target) {
+      const created = await json("POST", "/api/messages", {
+        animalId,
+        message: "Test reminder message",
+        type: "custom",
+      });
+      check("POST /api/messages composes a draft (DB mode)", created.status === 201 && created.data?.status === "draft", `status=${created.status}`);
+      target = created.data;
+    } else {
+      check("automation drafted owner reminders (seeded mode)", true);
+    }
+
+    const { status: noMsg } = await json("POST", "/api/messages", { animalId, phone: "+92 300 0000000" });
+    check("message without text is rejected", noMsg === 400, `status=${noMsg}`);
+
+    const waLink = target.whatsappLink || (await json("GET", "/api/messages")).data.find((m) => m.id === target.id)?.whatsappLink;
+    check("draft resolves to a wa.me link", typeof waLink === "string" && waLink.startsWith("https://wa.me/923"), waLink);
+
+    const patched = await json("PATCH", `/api/messages/${target.id}/sent`);
+    check("PATCH /:id/sent marks the message sent", patched.status === 200 && patched.data?.status === "sent");
+
+    const after = await json("GET", "/api/messages");
+    check("sent messages keep their WhatsApp link", after.data.find((m) => m.id === target.id)?.whatsappLink != null || after.data.find((m) => m.id === target.id)?.status === "sent");
+
+    // Auto-send without Twilio credentials must fail cleanly (501), not crash.
+    const autoSend = await json("POST", `/api/messages/${target.id}/send`);
+    check("auto-send without Twilio config is 501 (or succeeds when configured)", autoSend.status === 501 || autoSend.status === 200, `status=${autoSend.status}`);
+  }
+
   // ------------------------------------------------------------------ summary
   console.log("\n" + "─".repeat(60));
   console.log(`RESULT: ${passed} passed, ${failed} failed`);

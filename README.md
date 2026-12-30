@@ -11,12 +11,16 @@ A veterinary practice management system built for veterinarians in Pakistan — 
 | **Vaccinations** | Track shots administered, next-due dates and PVMC compliance; `GET /api/vaccinations/due-soon` powers the reminder job |
 | **Inventory** | Stock management with low-stock alerts, deduction and consumption forecasting (predicted depletion date) |
 | **Appointments** | Calendar-based booking with status updates (scheduled / completed / cancelled) |
+| **Billing** | Bills with line items (medicines auto-priced from inventory), server-computed totals, paid/unpaid tracking and a printable invoice (also good for screenshotting into WhatsApp) |
+| **Owner Messages** | WhatsApp reminder outbox for animal owners — vaccination and appointment reminders are drafted automatically; one-tap wa.me sending, or full auto-send via Twilio |
 | **Outbreaks** | Disease outbreak reporting with geo coordinates, province and status (active / contained / resolved) |
 | **Analytics** | Productivity loss per animal, financial loss totals and AMR risk watchlist |
 | **Symptom Checker** | Knowledge-based diagnosis over a local disease database (FMD, HS, LSD, rabies, mastitis…), species-specific symptom lists |
 | **Tools** | AMR assessment scoring, farm productivity calculator, pet welfare scoring |
 
-**Automation engine:** on boot (and every 24 h) the server creates reminders for vaccinations due within the next 7 days and low-stock alerts when inventory crosses its threshold — all surfaced in the dashboard alerts panel.
+**Automation engine:** on boot (and every 24 h) the server drafts:
+- vet-facing alerts — vaccinations due within 7 days, low-stock warnings, unpaid bills — surfaced on the dashboard
+- owner-facing WhatsApp drafts — *"your animal's booster is due this week"* and *"appointment reminder"* in Urdu, ready to send from the Messages page
 
 ## Quick start
 
@@ -63,8 +67,24 @@ All endpoints under `/api`:
 - `GET|POST /api/vaccinations`, `GET /api/vaccinations/due-soon?days=7`
 - `GET|POST /api/inventory`, `GET /api/inventory/forecast/:id`, `POST /api/inventory/deduct/:id`
 - `GET|POST /api/appointments`, `PATCH /api/appointments/:id/status`
+- `GET|POST /api/billings`, `GET /api/billings/:id`, `PATCH /api/billings/:id/status` (totals computed server-side)
+- `GET|POST /api/messages`, `PATCH /api/messages/:id/sent`, `POST /api/messages/:id/send`, `GET /api/messages/config`
 - `GET|POST /api/outbreaks`, `PATCH /api/outbreaks/:id/status`
 - `GET /api/notifications`, `PATCH /api/notifications/:id/read`
+
+## WhatsApp owner reminders
+
+Works out of the box: every draft in **Messages** has a *Send on WhatsApp* button that opens WhatsApp with the owner's number and the message pre-filled (wa.me deep link) — no account, no cost.
+
+Optional automatic sending (no button taps): create a Twilio account with WhatsApp enabled, get the sender number approved, then set:
+
+```
+TWILIO_ACCOUNT_SID=...
+TWILIO_AUTH_TOKEN=...
+TWILIO_WHATSAPP_FROM=whatsapp:+14155238886
+```
+
+Once configured, *Auto-send* buttons appear and `POST /api/messages/:id/send` delivers directly.
 
 ## Deployment
 
