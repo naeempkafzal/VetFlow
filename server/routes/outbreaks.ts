@@ -2,6 +2,7 @@ import express from "express";
 import { storage } from "../storage";
 import type { Outbreak } from "@shared/schema";
 import { parseIdParam } from "./params";
+import { buildOutbreakAdvisory, clinicLanguage, clinicName, normalizeLanguageMode } from "@shared/templates";
 
 const router = express.Router();
 
@@ -18,10 +19,29 @@ function toClientOutbreak(row: Outbreak) {
   };
 }
 
-// --- 1. GET: List outbreaks ---
-router.get("/", async (_req, res) => {
+/**
+ * GET /api/outbreaks
+ *   ?status=active|contained|resolved   - filter by status
+ *   ?locality=<text>                    - case-insensitive match on location/province
+ *   ?days=30                            - reported within the last N days
+ */
+router.get("/", async (req, res) => {
   try {
-    const rows = await storage.getOutbreaks();
+    const { status, locality, days } = req.query;
+    let rows = await storage.getOutbreaks();
+
+    if (status) rows = rows.filter((o) => o.status === String(status));
+    if (locality) {
+      const needle = String(locality).toLowerCase();
+      rows = rows.filter((o) =>
+        [o.location, o.province].some((f) => (f ?? "").toLowerCase().includes(needle)),
+      );
+    }
+    if (days) {
+      const cutoff = Date.now() - Number.parseInt(String(days), 10) * 24 * 60 * 60 * 1000;
+      rows = rows.filter((o) => new Date(o.reportedDate).getTime() >= cutoff);
+    }
+
     res.json(rows.map(toClientOutbreak));
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
@@ -69,6 +89,23 @@ router.patch("/:id/status", async (req, res) => {
     const outbreak = await storage.updateOutbreakStatus(id, status);
     if (!outbreak) return res.status(404).json({ error: "Outbreak not found." });
     res.json(toClientOutbreak(outbreak));
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// --- 4. GET: Copy/share-ready advisory snippet (WhatsApp formatter) ---
+router.get("/:id/advisory", async (req, res) => {
+  try {
+    const id = parseIdParam(req.params.id);
+    if (id == null) return res.status(400).json({ error: "Invalid outbreak id." });
+    const rows = await storage.getOutbreaks();
+    const outbreak = rows.find((o) => o.id === id);
+    if (!outbreak) return res.status(404).json({ error: "Outbreak not found." });
+
+    const mode = normalizeLanguageMode(req.query.lang, clinicLanguage());
+    const text = buildOutbreakAdvisory(outbreak, mode, clinicName());
+    res.json({ text, languageMode: mode });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }

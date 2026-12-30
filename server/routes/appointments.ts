@@ -4,20 +4,32 @@ import { parseIdParam } from "./params";
 
 const router = express.Router();
 
-// --- 1. GET: List appointments (upcoming first) ---
-router.get("/", async (_req, res) => {
+/**
+ * Appointments for a single operator.
+ *
+ * GET    /api/appointments?date=YYYY-MM-DD - list (optionally one day)
+ * POST   /api/appointments - book { ownerName, reason, appointmentDate,
+ *        animalId?, visitMode? ('CLINIC'|'HOME_VISIT'), durationMinutes?, force? }
+ *        Returns 409 CONFLICT with the overlapping bookings unless force=true.
+ * PATCH  /api/appointments/:id/status
+ */
+
+router.get("/", async (req, res) => {
   try {
-    const rows = await storage.getAppointments();
+    let rows = await storage.getAppointments();
+    if (req.query.date) {
+      const day = String(req.query.date);
+      rows = rows.filter((a) => new Date(a.appointmentDate).toISOString().startsWith(day));
+    }
     res.json(rows);
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }
 });
 
-// --- 2. POST: Book an appointment ---
 router.post("/", async (req, res) => {
   try {
-    const body = req.body;
+    const body = req.body ?? {};
 
     if (!body?.ownerName || !body?.reason) {
       return res.status(400).json({ error: "ownerName and reason are required." });
@@ -31,12 +43,46 @@ router.post("/", async (req, res) => {
       return res.status(400).json({ error: "appointmentDate must be a valid date." });
     }
 
+    const durationMinutes = Number.parseInt(body.durationMinutes, 10);
+    const duration =
+      Number.isFinite(durationMinutes) && durationMinutes >= 5 && durationMinutes <= 480
+        ? durationMinutes
+        : 30;
+    const visitMode = body.visitMode === "HOME_VISIT" ? "HOME_VISIT" : "CLINIC";
+
+    // --- conflict check (solo operator: every booking shares the same diary) ---
+    if (!body.force) {
+      const scheduled = (await storage.getAppointments()).filter((a) => a.status === "scheduled");
+      const start = appointmentDate.getTime();
+      const end = start + duration * 60 * 1000;
+      const conflicts = scheduled.filter((a) => {
+        const otherStart = new Date(a.appointmentDate).getTime();
+        const otherEnd = otherStart + (a.durationMinutes ?? 30) * 60 * 1000;
+        return otherStart < end && start < otherEnd;
+      });
+      if (conflicts.length > 0) {
+        return res.status(409).json({
+          error: `This slot overlaps ${conflicts.length} other scheduled appointment${conflicts.length > 1 ? "s" : ""}.`,
+          conflicts: conflicts.map((a) => ({
+            id: a.id,
+            ownerName: a.ownerName,
+            reason: a.reason,
+            appointmentDate: a.appointmentDate,
+            durationMinutes: a.durationMinutes,
+            visitMode: a.visitMode,
+          })),
+        });
+      }
+    }
+
     const newAppointment = await storage.createAppointment({
       ownerName: body.ownerName,
       reason: body.reason,
-      animalId: body.animalId ? parseInt(body.animalId) : null,
+      animalId: body.animalId ? Number.parseInt(body.animalId, 10) : null,
       status: body.status || "scheduled",
       appointmentDate,
+      visitMode,
+      durationMinutes: duration,
     });
 
     res.status(201).json(newAppointment);
@@ -45,7 +91,7 @@ router.post("/", async (req, res) => {
   }
 });
 
-// --- 3. PATCH: Update appointment status (scheduled / completed / cancelled / no-show) ---
+// --- PATCH: Update appointment status (scheduled / completed / cancelled / no-show) ---
 router.patch("/:id/status", async (req, res) => {
   try {
     const id = parseIdParam(req.params.id);
