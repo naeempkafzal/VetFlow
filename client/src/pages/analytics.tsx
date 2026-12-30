@@ -239,7 +239,7 @@ export default function Analytics({ language = "en" }: { language?: string }) {
               <strong className="text-slate-100">{t("Outstanding", "باقی")}</strong> = {t("sum of (total − paid) of those bills, never below 0", "ان بلوں کے (کل − ادا) کا مجموعہ، کبھی صفر سے کم نہیں")}
             </li>
             <li>
-              <strong className="text-slate-100">{t("Disease-related losses (estimate)", "بیماری سے متعلق نقصان (تخمینہ)")}</strong>={" "}
+              <strong className="text-slate-100">{t("Disease-related losses (estimate)", "بیماری سے متعلق نقصان (تخمینہ)")}</strong> ={" "}
               {t(
                 "for each cow/buffalo: baseline milk 15 L/day (cow) or 12 L/day (buffalo), minus 0.8 L per recorded illness visit, valued at PKR 120/L. A discussion aid for the farmer — not a ledger figure.",
                 "ہر گائے/بھینس کے لیے: بنیادی دودھ 15 لیٹر/دن (گائے) یا 12 لیٹر/دن (بھینس)، ہر بیماری وزٹ پر 0.8 لیٹر کمی، 120 روپے فی لیٹر۔ کسان کے ساتھ مشورے کے لیے — کھاتے کا عدد نہیں۔",
