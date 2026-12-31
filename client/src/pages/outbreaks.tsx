@@ -173,7 +173,7 @@ const Outbreaks = ({ language }: { language: string }) => {
             type="text"
             value={filters.locality}
             onChange={(e) => applyFilters({ ...filters, locality: e.target.value })}
-            placeholder={t("e.g., Lahore, Punjab", "مثلاً، لاہور، پنجاب")}
+            placeholder={t("Enter locality", "علاقہ درج کریں")}
             style={inputStyle}
           />
         </div>
@@ -238,7 +238,7 @@ const Outbreaks = ({ language }: { language: string }) => {
             type="text"
             value={form.province}
             onChange={(e) => setForm({ ...form, province: e.target.value })}
-            placeholder={t("e.g., Lahore, Punjab", "مثلاً، لاہور، پنجاب")}
+            placeholder={t("Enter locality", "علاقہ درج کریں")}
             style={inputStyle}
           />
         </div>
@@ -251,7 +251,7 @@ const Outbreaks = ({ language }: { language: string }) => {
             type="text"
             value={form.geoCoordinates}
             onChange={(e) => setForm({ ...form, geoCoordinates: e.target.value })}
-            placeholder="e.g., 33.6844° N, 73.0479° E"
+            placeholder="Latitude, longitude (optional)"
             style={inputStyle}
           />
         </div>

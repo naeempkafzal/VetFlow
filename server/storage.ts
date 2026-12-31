@@ -339,31 +339,33 @@ export class DatabaseStorage implements IStorage {
   }
 
   async deductStock(id: number, amount: number): Promise<InventoryItem> {
-    const existing = await this.getInventoryItem(id);
-    if (!existing) throw new Error("Inventory item not found");
-    if (amount <= 0) throw new Error("Deduction amount must be a positive number");
-    if (existing.quantity - amount < 0) throw new Error(`Cannot deduct ${amount}: only ${existing.quantity} in stock`);
-
-    return await this.applyStockDeduction(id, amount);
+    if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error("Deduction amount must be a positive integer");
+    return await this.applyStockDeduction(id, amount, true);
   }
 
   /**
    * Deducts stock, clamping at zero (billing must never fail because stock
    * drifted). Creates a low-stock notification when the threshold is crossed.
    */
-  private async applyStockDeduction(id: number, amount: number): Promise<InventoryItem> {
+  private async applyStockDeduction(id: number, amount: number, requireAvailable = false): Promise<InventoryItem> {
     const existing = await this.getInventoryItem(id);
     if (!existing) throw new Error("Inventory item not found");
 
     const [item] = await db!
       .update(inventory)
       .set({
-        quantity: sql`GREATEST(0, ${inventory.quantity} - ${Math.round(amount * 100) / 100})`,
-        currentStock: sql`GREATEST(0, ${inventory.currentStock} - ${Math.round(amount * 100) / 100})`,
+        quantity: requireAvailable ? sql`${inventory.quantity} - ${amount}` : sql`GREATEST(0, ${inventory.quantity} - ${Math.round(amount * 100) / 100})`,
+        currentStock: requireAvailable ? sql`${inventory.currentStock} - ${amount}` : sql`GREATEST(0, ${inventory.currentStock} - ${Math.round(amount * 100) / 100})`,
         lastUpdated: new Date(),
       })
-      .where(eq(inventory.id, id))
+      .where(requireAvailable ? and(eq(inventory.id, id), gte(inventory.quantity, amount), gte(inventory.currentStock, amount)) : eq(inventory.id, id))
       .returning();
+
+    if (!item) {
+      const latest = await this.getInventoryItem(id);
+      if (!latest) throw new Error("Inventory item not found");
+      throw new Error(`Cannot deduct ${amount}: only ${Math.min(latest.quantity, latest.currentStock)} in stock`);
+    }
 
     const wasAboveThreshold = existing.quantity > existing.lowStockThreshold;
     if (wasAboveThreshold && item.quantity <= item.lowStockThreshold) {
@@ -577,39 +579,37 @@ export class DatabaseStorage implements IStorage {
       return bill;
     }
 
-    const [row] = await db!
-      .update(billings)
-      .set(
-        status === "void"
-          ? { voidedAt: new Date() }
-          : { voidedAt: null, amountPaid: "0.00", paymentMethod: null },
-      )
-      .where(eq(billings.id, id))
-      .returning();
-    if (!row) return undefined;
-
-    if (status === "unpaid") {
-      // Void the payment rows (ledger is reversible, never destroyed).
-      await db!
-        .update(billPayments)
-        .set({ voidedAt: new Date() })
-        .where(and(eq(billPayments.billId, id), sql`${billPayments.voidedAt} IS NULL`));
-    }
-
-    const bill = await this.getBilling(id);
-    return bill;
+    const row = await db!.transaction(async (tx) => {
+      const [updated] = await tx.update(billings)
+        .set(status === "void" ? { voidedAt: new Date() } : { voidedAt: null, amountPaid: "0.00", paymentMethod: null })
+        .where(eq(billings.id, id))
+        .returning();
+      if (!updated) return undefined;
+      if (status === "unpaid") {
+        await tx.update(billPayments)
+          .set({ voidedAt: new Date() })
+          .where(and(eq(billPayments.billId, id), sql`${billPayments.voidedAt} IS NULL`));
+      }
+      return updated;
+    });
+    return row ? await this.getBilling(id) : undefined;
   }
 
   async addBillPayment(id: number, amount: number, method: string): Promise<BillWithItems | undefined> {
-    const bill = await this.getBilling(id);
-    if (!bill) return undefined;
-
-    const paid = parseFloat(bill.amountPaid);
-    const total = parseFloat(bill.totalAmount);
-    const newPaid = Math.min(total, paid + amount);
-
     return db!.transaction(async (tx) => {
-      await tx.insert(billPayments).values({ billId: id, amount: amount.toFixed(2), method });
+      const [bill] = await tx.select().from(billings).where(eq(billings.id, id)).for("update");
+      if (!bill) return undefined;
+      if (!Number.isFinite(amount) || amount <= 0) throw new Error("Payment amount must be positive");
+      if (bill.voidedAt) throw new Error("Cannot record payment on a voided bill");
+      const paid = Number(bill.amountPaid);
+      const total = Number(bill.totalAmount);
+      const remaining = balanceDue(bill.totalAmount, bill.amountPaid);
+      const cents = Math.round(amount * 100) / 100;
+      if (!Number.isFinite(paid) || !Number.isFinite(total) || cents > remaining + 0.005) {
+        throw new Error("Payment exceeds the balance due");
+      }
+      const newPaid = Math.min(total, paid + cents);
+      await tx.insert(billPayments).values({ billId: id, amount: cents.toFixed(2), method });
       await tx
         .update(billings)
         .set({
@@ -748,31 +748,32 @@ export class MemStorage implements IStorage {
     const base = this.createdAt;
 
     // --- Owners (clients) ---
-    const aslam: Owner = { id: this.id(), name: "Muhammad Aslam", phone: "+92 300 1234567", area: "Punjab", createdAt: base };
-    const fatima: Owner = { id: this.id(), name: "Fatima Bibi", phone: "+92 301 7654321", area: "Punjab", createdAt: base };
-    const ali: Owner = { id: this.id(), name: "Ali Khan", phone: "+92 321 9876543", area: "Islamabad", createdAt: base };
-    const sana: Owner = { id: this.id(), name: "Sana Ahmed", phone: "+92 333 4567890", area: "Karachi", createdAt: base };
-    const hassan: Owner = { id: this.id(), name: "Hassan Raza", phone: "+92 345 1122334", area: "KPK", createdAt: base };
+    // Reserved fictional 555-01xx numbers are demo-only and must not be contacted.
+    const aslam: Owner = { id: this.id(), name: "Demo Owner A", phone: "+1 202 555 0100", area: "Demo locality A", createdAt: base };
+    const fatima: Owner = { id: this.id(), name: "Demo Owner B", phone: "+1 202 555 0101", area: "Demo locality A", createdAt: base };
+    const ali: Owner = { id: this.id(), name: "Demo Owner C", phone: "+1 202 555 0102", area: "Demo locality B", createdAt: base };
+    const sana: Owner = { id: this.id(), name: "Demo Owner D", phone: "+1 202 555 0103", area: "Demo locality B", createdAt: base };
+    const hassan: Owner = { id: this.id(), name: "Demo Owner E", phone: "+1 202 555 0104", area: "Demo locality C", createdAt: base };
     this.ownerList.push(aslam, fatima, ali, sana, hassan);
 
     // --- Animals (linked to owners; ids captured for the rows below) ---
-    const bholi: Animal = { id: this.id(), ownerId: aslam.id, name: "Bholi", species: "cow", breed: "Sahiwal", age: 5, weight: "450.00", weightUnit: "kg", priorHistory: null, lastVaccineDate: null, ownerName: aslam.name, ownerContact: aslam.phone, location: "Punjab" };
-    const rani: Animal = { id: this.id(), ownerId: fatima.id, name: "Rani", species: "buffalo", breed: "Nili-Ravi", age: 4, weight: "380.00", weightUnit: "kg", priorHistory: null, lastVaccineDate: null, ownerName: fatima.name, ownerContact: fatima.phone, location: "Punjab" };
-    const simba: Animal = { id: this.id(), ownerId: ali.id, name: "Simba", species: "dog", breed: "German Shepherd", age: 3, weight: "30.50", weightUnit: "kg", priorHistory: null, lastVaccineDate: null, ownerName: ali.name, ownerContact: ali.phone, location: "Islamabad" };
-    const mano: Animal = { id: this.id(), ownerId: sana.id, name: "Mano", species: "cat", breed: "Persian", age: 2, weight: "4.00", weightUnit: "kg", priorHistory: null, lastVaccineDate: null, ownerName: sana.name, ownerContact: sana.phone, location: "Karachi" };
-    const bakra: Animal = { id: this.id(), ownerId: hassan.id, name: "Bakra 12", species: "goat", breed: "Beetal", age: 1, weight: "35.00", weightUnit: "kg", priorHistory: null, lastVaccineDate: null, ownerName: hassan.name, ownerContact: hassan.phone, location: "KPK" };
+    const bholi: Animal = { id: this.id(), ownerId: aslam.id, name: "Demo Animal A", species: "cow", breed: "Sahiwal", age: 5, weight: "450.00", weightUnit: "kg", priorHistory: null, lastVaccineDate: null, ownerName: aslam.name, ownerContact: aslam.phone, location: "Demo locality A" };
+    const rani: Animal = { id: this.id(), ownerId: fatima.id, name: "Demo Animal B", species: "buffalo", breed: "Nili-Ravi", age: 4, weight: "380.00", weightUnit: "kg", priorHistory: null, lastVaccineDate: null, ownerName: fatima.name, ownerContact: fatima.phone, location: "Demo locality A" };
+    const simba: Animal = { id: this.id(), ownerId: ali.id, name: "Demo Animal C", species: "dog", breed: "German Shepherd", age: 3, weight: "30.50", weightUnit: "kg", priorHistory: null, lastVaccineDate: null, ownerName: ali.name, ownerContact: ali.phone, location: "Demo locality B" };
+    const mano: Animal = { id: this.id(), ownerId: sana.id, name: "Demo Animal D", species: "cat", breed: "Persian", age: 2, weight: "4.00", weightUnit: "kg", priorHistory: null, lastVaccineDate: null, ownerName: sana.name, ownerContact: sana.phone, location: "Demo locality B" };
+    const bakra: Animal = { id: this.id(), ownerId: hassan.id, name: "Demo Animal E", species: "goat", breed: "Beetal", age: 1, weight: "35.00", weightUnit: "kg", priorHistory: null, lastVaccineDate: null, ownerName: hassan.name, ownerContact: hassan.phone, location: "Demo locality C" };
     this.animals.push(bholi, rani, simba, mano, bakra);
 
     // --- Visits ---
-    const fmdVisit: VisitRecord = { id: this.id(), animalId: bholi.id, visitDate: daysFromNow(-10), symptoms: "Reduced appetite, salivation", diagnosis: "Foot and Mouth Disease (suspected)", treatment: "Supportive care, antiseptic mouth wash", medications: "Meloxicam, B-complex", veterinarianName: "Dr. Naeem", notes: "Isolate animal; recheck in 7 days" };
-    const pawVisit: VisitRecord = { id: this.id(), animalId: simba.id, visitDate: daysFromNow(-5), symptoms: "Limping on front-left paw", diagnosis: "Minor paw injury", treatment: "Wound cleaning, bandage", medications: "Antibiotic spray", veterinarianName: "Dr. Ayesha", notes: "Owner advised to limit activity" };
-    const tickVisit: VisitRecord = { id: this.id(), animalId: rani.id, visitDate: daysFromNow(-2), symptoms: "Fever, drop in milk yield", diagnosis: "Tick fever (suspected)", treatment: "Antipyretic, fluid therapy", medications: "Oxytetracycline (antibiotic)", veterinarianName: "Dr. Naeem", notes: "Monitor temperature daily" };
+    const fmdVisit: VisitRecord = { id: this.id(), animalId: bholi.id, visitDate: daysFromNow(-10), symptoms: "Reduced appetite, salivation", diagnosis: "Foot and Mouth Disease (suspected)", treatment: "Supportive care, antiseptic mouth wash", medications: "Meloxicam, B-complex", veterinarianName: "Demo Veterinarian A", notes: "Isolate animal; recheck in 7 days" };
+    const pawVisit: VisitRecord = { id: this.id(), animalId: simba.id, visitDate: daysFromNow(-5), symptoms: "Limping on front-left paw", diagnosis: "Minor paw injury", treatment: "Wound cleaning, bandage", medications: "Antibiotic spray", veterinarianName: "Demo Veterinarian B", notes: "Owner advised to limit activity" };
+    const tickVisit: VisitRecord = { id: this.id(), animalId: rani.id, visitDate: daysFromNow(-2), symptoms: "Fever, drop in milk yield", diagnosis: "Tick fever (suspected)", treatment: "Antipyretic, fluid therapy", medications: "Oxytetracycline (antibiotic)", veterinarianName: "Demo Veterinarian A", notes: "Monitor temperature daily" };
     this.visits.push(fmdVisit, pawVisit, tickVisit);
 
     // --- Vaccinations ---
-    const fmdVax: Vaccination = { id: this.id(), animalId: bholi.id, vaccineName: "FMD Vaccine", dateAdministered: daysFromNow(-170), nextDueDate: daysFromNow(-3), administeredBy: "Dr. Naeem" };
-    const hsVax: Vaccination = { id: this.id(), animalId: rani.id, vaccineName: "HS Vaccine", dateAdministered: daysFromNow(-90), nextDueDate: daysFromNow(5), administeredBy: "Dr. Ayesha" };
-    const rabiesVax: Vaccination = { id: this.id(), animalId: simba.id, vaccineName: "Rabies Vaccine", dateAdministered: daysFromNow(-30), nextDueDate: daysFromNow(335), administeredBy: "Dr. Ayesha" };
+    const fmdVax: Vaccination = { id: this.id(), animalId: bholi.id, vaccineName: "FMD Vaccine", dateAdministered: daysFromNow(-170), nextDueDate: daysFromNow(-3), administeredBy: "Demo Veterinarian A" };
+    const hsVax: Vaccination = { id: this.id(), animalId: rani.id, vaccineName: "HS Vaccine", dateAdministered: daysFromNow(-90), nextDueDate: daysFromNow(5), administeredBy: "Demo Veterinarian B" };
+    const rabiesVax: Vaccination = { id: this.id(), animalId: simba.id, vaccineName: "Rabies Vaccine", dateAdministered: daysFromNow(-30), nextDueDate: daysFromNow(335), administeredBy: "Demo Veterinarian B" };
     this.vaccinations.push(fmdVax, hsVax, rabiesVax);
 
     // --- Inventory ---
@@ -797,8 +798,8 @@ export class MemStorage implements IStorage {
 
     // --- Outbreaks ---
     this.outbreakList.push(
-      { id: this.id(), diseaseName: "Foot and Mouth Disease", location: "Lahore District", province: "Punjab", geoCoordinates: "31.5204° N, 74.3587° E", advisory: "Restrict animal movement; vaccinate healthy stock", status: "active", reportedDate: daysFromNow(-6), affectedCount: 24 },
-      { id: this.id(), diseaseName: "Lumpy Skin Disease", location: "Kasur", province: "Punjab", geoCoordinates: "31.1187° N, 73.9973° E", advisory: "Vector control and isolation advised", status: "contained", reportedDate: daysFromNow(-20), affectedCount: 11 },
+      { id: this.id(), diseaseName: "Foot and Mouth Disease", location: "Demo locality A", province: "Demo region", geoCoordinates: "", advisory: "Restrict animal movement; vaccinate healthy stock", status: "active", reportedDate: daysFromNow(-6), affectedCount: 24 },
+      { id: this.id(), diseaseName: "Lumpy Skin Disease", location: "Demo locality B", province: "Demo region", geoCoordinates: "", advisory: "Vector control and isolation advised", status: "contained", reportedDate: daysFromNow(-20), affectedCount: 11 },
     );
 
     // --- Notifications ---
@@ -833,9 +834,9 @@ export class MemStorage implements IStorage {
 
     // --- Owner messages (WhatsApp outbox drafts; dedupe keys match seed rows) ---
     this.ownerMessageList.push(
-      { id: this.id(), animalId: rani.id, billId: null, ownerName: fatima.name, phone: fatima.phone!, type: "appointment", message: "یاد دہانی: آپ کی 'Follow-up: tick fever' کی اپائنٹمنٹ آج 11:00 بجے مقرر ہے۔ براہِ کرم وقت پر پہنچیں۔ — VetFlow", status: "draft", languageMode: "URDU_SCRIPT", dedupeKey: `owner-apt-${aptToday.id}`, createdAt: base, sentAt: null },
-      { id: this.id(), animalId: bholi.id, billId: null, ownerName: aslam.name, phone: aslam.phone!, type: "vaccination", message: "محترم محمد اسلم، آپ کے جانور 'بھولی' کی FMD ویکسین کا وقت ہو گیا ہے۔ براہِ کرم اپائنٹمنٹ کروائیں۔ — VetFlow", status: "draft", languageMode: "URDU_SCRIPT", dedupeKey: `owner-vax-${fmdVax.id}`, createdAt: base, sentAt: null },
-      { id: this.id(), animalId: null, billId: unpaidBill.id, ownerName: fatima.name, phone: fatima.phone!, type: "payment", message: `محترم فاطمہ بی بی، آپ کا بل ${formatBillNumber(unpaidBill.id)} کی ادائیگی باقی ہے: PKR 2,350۔ براہِ کرم جلد ادائیگی مکمل کریں۔ شکریہ۔ — VetFlow`, status: "draft", languageMode: "URDU_SCRIPT", dedupeKey: `payment-nudge-${unpaidBill.id}`, createdAt: base, sentAt: null },
+      { id: this.id(), animalId: rani.id, billId: null, ownerName: fatima.name, phone: fatima.phone!, type: "appointment", message: "یاد دہانی: آپ کی اپائنٹمنٹ آج 11:00 بجے مقرر ہے۔ براہِ کرم وقت پر پہنچیں۔ — VetFlow", status: "draft", languageMode: "URDU_SCRIPT", dedupeKey: `owner-apt-${aptToday.id}`, createdAt: base, sentAt: null },
+      { id: this.id(), animalId: bholi.id, billId: null, ownerName: aslam.name, phone: aslam.phone!, type: "vaccination", message: "آپ کے جانور کی FMD ویکسین کا وقت ہو گیا ہے۔ براہِ کرم اپائنٹمنٹ کروائیں۔ — VetFlow", status: "draft", languageMode: "URDU_SCRIPT", dedupeKey: `owner-vax-${fmdVax.id}`, createdAt: base, sentAt: null },
+      { id: this.id(), animalId: null, billId: unpaidBill.id, ownerName: fatima.name, phone: fatima.phone!, type: "payment", message: `آپ کے بل ${formatBillNumber(unpaidBill.id)} کی ادائیگی باقی ہے: PKR 2,350۔ براہِ کرم جلد ادائیگی مکمل کریں۔ شکریہ۔ — VetFlow`, status: "draft", languageMode: "URDU_SCRIPT", dedupeKey: `payment-nudge-${unpaidBill.id}`, createdAt: base, sentAt: null },
     );
   }
 
@@ -1345,6 +1346,9 @@ export let storageMode: "postgres" | "in-memory" = "in-memory";
  * This guarantees the app always starts in a working state.
  */
 export async function initStorage(): Promise<IStorage> {
+  if (process.env.NODE_ENV === "production" && !hasDatabase) {
+    throw new Error("A valid PostgreSQL DATABASE_URL is required in production.");
+  }
   if (hasDatabase && pool) {
     const reachable = await pingDatabase();
     if (reachable) {
@@ -1354,6 +1358,9 @@ export async function initStorage(): Promise<IStorage> {
       console.log("🗄️  Storage: PostgreSQL (persistent)");
       await seedDefaultProtocols(storage);
       return storage;
+    }
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("PostgreSQL is unreachable in production; refusing to start with volatile in-memory storage.");
     }
     console.warn("⚠️  DATABASE_URL is set but the database is unreachable — using in-memory storage.");
   }
@@ -1386,20 +1393,25 @@ async function seedDefaultProtocols(instance: IStorage) {
  * touching data).
  */
 async function ensureSchema(pool: NonNullable<typeof import("./db").pool>) {
+  const client = await pool.connect();
   try {
-    const result = await pool.query(
+    await client.query("BEGIN");
+    const result = await client.query(
       "SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'animals'",
     );
     if (result.rowCount === 0) {
       const { SCHEMA_SQL } = await import("./schema-sql");
       console.log("🛠️  Empty database detected — creating schema…");
-      await pool.query(SCHEMA_SQL);
+      await client.query(SCHEMA_SQL);
       console.log("✅ Schema created.");
-    } else {
-      const { MIGRATION_SQL } = await import("./schema-sql");
-      await pool.query(MIGRATION_SQL);
     }
+    const { MIGRATION_SQL } = await import("./schema-sql");
+    await client.query(MIGRATION_SQL);
+    await client.query("COMMIT");
   } catch (err) {
-    console.warn("⚠️  Could not verify/create database schema:", (err as Error).message);
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw new Error(`Database schema initialization failed: ${(err as Error).message}`);
+  } finally {
+    client.release();
   }
 }

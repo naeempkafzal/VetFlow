@@ -23,6 +23,13 @@ const router = express.Router();
 
 const PAYMENT_METHODS = ["cash", "jazzcash", "easypaisa", "raast", "card", "bank", "other"];
 
+function strictNumber(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string" || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim())) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 async function withOwnerPhone(bill: BillWithItems) {
   const phone = await storage.resolveOwnerContact(bill.ownerId, bill.ownerName, bill.visitId);
   return { ...bill, ownerPhone: phone };
@@ -58,34 +65,26 @@ router.get("/:id", async (req, res) => {
 router.post("/", async (req, res) => {
   try {
     const body = req.body;
-    const rawItems = Array.isArray(body?.items) ? body.items : [];
-
-    const items: BillItemInput[] = rawItems
-      .map((item: any) => {
-        const inventoryItemId = Number.parseInt(item?.inventoryItemId, 10);
-        const unitFactor = Number.parseFloat(item?.unitFactor);
-        return {
-          description: String(item?.description ?? "").trim(),
-          quantity: Number.parseInt(item?.quantity, 10),
-          unitPrice: Number.parseFloat(item?.unitPrice),
-          inventoryItemId: Number.isFinite(inventoryItemId) && inventoryItemId > 0 ? inventoryItemId : null,
-          unitFactor: Number.isFinite(unitFactor) && unitFactor > 0 ? unitFactor : 1,
-        };
-      })
-      .filter(
-        (item: BillItemInput) =>
-          item.description &&
-          Number.isInteger(item.quantity) &&
-          item.quantity > 0 &&
-          Number.isFinite(item.unitPrice) &&
-          item.unitPrice >= 0,
-      );
-
-    if (items.length === 0) {
+    const rawItems = body?.items;
+    if (!Array.isArray(rawItems) || rawItems.length === 0) {
       return res
         .status(400)
         .json({ error: "At least one valid line item (description, quantity > 0, unit price >= 0) is required." });
     }
+    const parsedItems = rawItems.map((item: any) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+      const quantity = strictNumber(item.quantity);
+      const unitPrice = strictNumber(item.unitPrice);
+      const inventoryItemId = item.inventoryItemId == null ? null : strictNumber(item.inventoryItemId);
+      const unitFactor = item.unitFactor == null ? 1 : strictNumber(item.unitFactor);
+      const description = typeof item.description === "string" ? item.description.trim() : "";
+      if (!description || quantity == null || !Number.isSafeInteger(quantity) || quantity <= 0 || unitPrice == null || unitPrice < 0 || inventoryItemId === 0 || (inventoryItemId != null && (!Number.isSafeInteger(inventoryItemId) || inventoryItemId < 0)) || unitFactor == null || unitFactor <= 0) return null;
+      return { description, quantity, unitPrice, inventoryItemId, unitFactor } satisfies BillItemInput;
+    });
+    if (parsedItems.some((item) => item == null)) {
+      return res.status(400).json({ error: "Every line item must have a description, positive integer quantity, non-negative unit price, valid inventory item ID, and positive unit factor." });
+    }
+    const items = parsedItems as BillItemInput[];
 
     // Resolve the owner when possible so the ledger links to the Owners page.
     let ownerId = body.ownerId ? Number.parseInt(body.ownerId, 10) : null;
@@ -148,8 +147,8 @@ router.patch("/:id/payment", async (req, res) => {
     const id = parseIdParam(req.params.id);
     if (id == null) return res.status(400).json({ error: "Invalid bill id." });
 
-    const amount = Number.parseFloat(req.body?.amount);
-    if (!Number.isFinite(amount) || amount <= 0) {
+    const amount = strictNumber(req.body?.amount);
+    if (amount == null || amount <= 0 || Math.round(amount * 100) !== amount * 100) {
       return res.status(400).json({ error: "A positive numeric 'amount' is required." });
     }
     const method = req.body?.method && PAYMENT_METHODS.includes(String(req.body.method))

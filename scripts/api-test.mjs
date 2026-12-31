@@ -12,8 +12,7 @@
  *
  * Usage:
  *   1. Start the app (in-memory mode is fine):
- *        npm run start            # production, serves dist/
- *        # or: npm run dev        # development
+ *        AUTH_MODE=token VETFLOW_ADMIN_TOKEN=<test-token> npm run dev
  *   2. Run the tests:
  *        node scripts/api-test.mjs [baseUrl]
  *
@@ -21,6 +20,7 @@
  */
 
 const BASE = process.argv[2] || "http://localhost:5000";
+let sessionCookie = "";
 
 let passed = 0;
 let failed = 0;
@@ -40,7 +40,7 @@ function check(name, condition, extra = "") {
 async function json(method, path, body) {
   const res = await fetch(`${BASE}${path}`, {
     method,
-    headers: body ? { "Content-Type": "application/json" } : {},
+    headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...(sessionCookie ? { Cookie: sessionCookie } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   let data = null;
@@ -60,6 +60,27 @@ const isoInDays = (d) => {
 
 async function main() {
   console.log(`\n🧪 Testing VetFlow API at ${BASE}\n`);
+
+  const token = process.env.VETFLOW_ADMIN_TOKEN;
+  if (!token) throw new Error("Set VETFLOW_ADMIN_TOKEN to the token configured on the running server.");
+  const rejectedLogin = await fetch(`${BASE}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Forwarded-Proto": "https" },
+    body: JSON.stringify({ token: `${token}-incorrect` }),
+  });
+  check("POST /api/auth/login rejects an incorrect token", rejectedLogin.status === 401, `status=${rejectedLogin.status}`);
+  const login = await fetch(`${BASE}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Forwarded-Proto": "https" },
+    body: JSON.stringify({ token }),
+  });
+  check("POST /api/auth/login accepts the configured token", login.status === 200, `status=${login.status}`);
+  sessionCookie = (login.headers.get("set-cookie") || "").split(";")[0];
+  check("login creates a session cookie", Boolean(sessionCookie));
+  const anonymous = await fetch(`${BASE}/api/records`);
+  check("protected records reject anonymous requests", anonymous.status === 401, `status=${anonymous.status}`);
+  const unknownApi = await json("GET", "/api/not-a-route");
+  check("unknown API paths return JSON 404", unknownApi.status === 404 && unknownApi.data?.error === "API route not found.");
 
   // ------------------------------------------------------------------ health
   console.log("Health & storage mode");
@@ -84,12 +105,12 @@ async function main() {
       breed: "Labrador",
       age: 4,
       ownerName: "Test Owner",
-      ownerContact: "+92 300 0000000",
-      location: "Lahore",
+      ownerContact: "+1 202 555 0199",
+      location: "Test locality",
     });
     animalId = created?.id;
     check("POST /api/records creates an animal", cs === 201 && typeof created?.id === "number", `status=${cs}`);
-    check("created animal keeps all fields", created?.name === "Lucky" && created?.location === "Lahore" && created?.ownerContact === "+92 300 0000000");
+    check("created animal keeps all fields", created?.name === "Lucky" && created?.location === "Test locality" && created?.ownerContact === "+1 202 555 0199");
 
     const { data: fetched } = await json("GET", `/api/animals/${animalId}`);
     check("GET /api/animals/:id returns the animal", fetched?.id === animalId && fetched?.name === "Lucky");
@@ -205,6 +226,9 @@ async function main() {
     const badAmount = await json("POST", `/api/inventory/deduct/${data.id}`, { amount: "abc" });
     check("non-numeric deduction amount is rejected", badAmount.status === 400, `status=${badAmount.status}`);
 
+    const negativeAmount = await json("POST", `/api/inventory/deduct/${data.id}`, { amount: -1 });
+    check("negative stock deduction is rejected", negativeAmount.status === 400, `status=${negativeAmount.status}`);
+
     // Deduct below threshold -> low stock notification
     // (quantity is 20 at this point; deduct 17 to cross the threshold of 6)
     await json("POST", `/api/inventory/deduct/${data.id}`, { amount: 17 });
@@ -220,7 +244,7 @@ async function main() {
     const { status, data } = await json("POST", "/api/appointments", {
       ownerName: "Test Owner",
       reason: "Vaccination follow-up",
-      appointmentDate: new Date().toISOString(),
+      appointmentDate: isoInDays(30),
       animalId,
     });
     appointmentId = data?.id;
@@ -228,6 +252,11 @@ async function main() {
 
     const { status: bad } = await json("POST", "/api/appointments", { ownerName: "X", reason: "Y" });
     check("appointment without date is rejected", bad === 400, `status=${bad}`);
+
+    const badForce = await json("POST", "/api/appointments", {
+      ownerName: "X", reason: "Y", appointmentDate: isoInDays(40), force: "true",
+    });
+    check("appointment force flag must be boolean", badForce.status === 400, `status=${badForce.status}`);
 
     const list = await json("GET", "/api/appointments");
     check("GET /api/appointments lists bookings", list.status === 200 && list.data.length >= 1);
@@ -246,14 +275,14 @@ async function main() {
     // Exact payload the UI sends (disease / province / geoCoordinates / advisory)
     const { status, data } = await json("POST", "/api/outbreaks", {
       disease: "Foot and Mouth Disease",
-      geoCoordinates: "31.5204° N, 74.3587° E",
-      province: "Punjab",
+      geoCoordinates: "Test coordinates",
+      province: "Test region",
       advisory: "Restrict movement",
       status: "active",
     });
     outbreakId = data?.id;
     check("POST /api/outbreaks (UI field names) creates a report", status === 201 && typeof outbreakId === "number", `status=${status}`);
-    check("created outbreak maps fields for the UI", data?.disease === "Foot and Mouth Disease" && data?.province === "Punjab" && data?.diseaseName === "Foot and Mouth Disease");
+    check("created outbreak maps fields for the UI", data?.disease === "Foot and Mouth Disease" && data?.province === "Test region" && data?.diseaseName === "Foot and Mouth Disease");
 
     const list = await json("GET", "/api/outbreaks");
     check("GET /api/outbreaks lists reports", list.status === 200 && list.data.length >= 1);
@@ -329,6 +358,9 @@ async function main() {
     const { status: badQty } = await json("POST", "/api/billings", { items: [{ description: "x", quantity: -2, unitPrice: 5 }] });
     check("bill with invalid quantity is rejected", badQty === 400, `status=${badQty}`);
 
+    const badPrice = await json("POST", "/api/billings", { items: [{ description: "x", quantity: 1, unitPrice: -0.01 }] });
+    check("bill with negative unit price is rejected", badPrice.status === 400, `status=${badPrice.status}`);
+
     const list = await json("GET", "/api/billings");
     check("GET /api/billings lists bills with items", list.status === 200 && list.data.length >= 1 && Array.isArray(list.data[0].items));
 
@@ -374,11 +406,11 @@ async function main() {
       check("automation drafted owner reminders (seeded mode)", true);
     }
 
-    const { status: noMsg } = await json("POST", "/api/messages", { animalId, phone: "+92 300 0000000" });
+    const { status: noMsg } = await json("POST", "/api/messages", { animalId, phone: "+1 202 555 0199" });
     check("message without text is rejected", noMsg === 400, `status=${noMsg}`);
 
     const waLink = target.whatsappLink || (await json("GET", "/api/messages")).data.find((m) => m.id === target.id)?.whatsappLink;
-    check("draft resolves to a wa.me link", typeof waLink === "string" && waLink.startsWith("https://wa.me/923"), waLink);
+    check("draft resolves to a wa.me link", typeof waLink === "string" && waLink.startsWith("https://wa.me/"), waLink);
 
     const patched = await json("PATCH", `/api/messages/${target.id}/sent`);
     check("PATCH /:id/sent marks the message sent", patched.status === 200 && patched.data?.status === "sent");
@@ -400,22 +432,22 @@ async function main() {
   let p0OwnerId;
   {
     const created = await json("POST", "/api/owners", {
-      name: "Ehsan Warraich",
-      phone: "0301 2345678",
-      area: "Model Town, Lahore",
+      name: "Test Owner A",
+      phone: "+1 202 555 0110",
+      area: "Test locality",
     });
     p0OwnerId = created.data?.id;
     check("POST /api/owners registers an owner", created.status === 201 && typeof p0OwnerId === "number", `status=${created.status}`);
 
     // Same phone with a different name must resolve to the SAME owner (phone wins)
-    const same = await json("POST", "/api/owners", { name: "E. Warraich (duplicate)", phone: "+92 301 2345678" });
+    const same = await json("POST", "/api/owners", { name: "Duplicate Test Owner", phone: "+1 (202) 555-0110" });
     check("find-or-create reuses the owner by phone", same.data?.id === p0OwnerId, `${same.data?.id} vs ${p0OwnerId}`);
 
     const list = await json("GET", "/api/owners");
     check("GET /api/owners lists owners with counts", list.status === 200 && Array.isArray(list.data) && list.data.length >= 1);
     check("owner rows carry animalCount + runningBalance", list.data.every((o) => typeof o.animalCount === "number" && typeof o.runningBalance === "number"));
 
-    const noName = await json("POST", "/api/owners", { phone: "0300 0000000" });
+    const noName = await json("POST", "/api/owners", { phone: "+1 202 555 0111" });
     check("POST /api/owners without name is rejected", noName.status === 400, `status=${noName.status}`);
   }
 
@@ -431,9 +463,9 @@ async function main() {
       weightUnit: "kg",
       priorHistory: "Adopted 2024; treated for ear mites",
       lastVaccineDate: "2026-06-01",
-      ownerName: "Ehsan Warraich",
-      ownerContact: "0301 2345678",
-      location: "Model Town, Lahore",
+      ownerName: "Test Owner A",
+      ownerContact: "+1 202 555 0110",
+      location: "Test locality",
     });
     p0AnimalId = data?.id;
     check("POST /api/records with full intake", status === 201 && typeof p0AnimalId === "number", `status=${status}`);
@@ -551,7 +583,7 @@ async function main() {
     const slot = day.toISOString();
 
     const first = await json("POST", "/api/appointments", {
-      ownerName: "Ehsan Warraich",
+      ownerName: "Test Owner A",
       reason: "Abscess recheck",
       appointmentDate: slot,
       animalId: p0AnimalId,
@@ -567,7 +599,7 @@ async function main() {
       durationMinutes: 30,
     });
     check("overlapping slot returns 409 CONFLICT", overlap.status === 409, `status=${overlap.status}`);
-    check("409 body lists the conflicting bookings", Array.isArray(overlap.data?.conflicts) && overlap.data.conflicts.length >= 1 && overlap.data.conflicts[0].ownerName === "Ehsan Warraich");
+    check("409 body lists the conflicting bookings", Array.isArray(overlap.data?.conflicts) && overlap.data.conflicts.length >= 1 && overlap.data.conflicts[0].ownerName === "Test Owner A");
 
     const forced = await json("POST", "/api/appointments", {
       ownerName: "Someone Else",
@@ -637,7 +669,7 @@ async function main() {
       unit: "vials",
     });
     await json("POST", "/api/billings", {
-      ownerName: "Ehsan Warraich",
+      ownerName: "Test Owner A",
       items: [{ description: "Ceftiofur (test)", quantity: 1, unitPrice: 350, inventoryItemId: lowItem.data?.id, unitFactor: 3 }],
     });
     const lowAfter = await invItem(lowItem.data?.id);
@@ -647,7 +679,7 @@ async function main() {
 
     // Unknown inventory item must not break billing
     const ghost = await json("POST", "/api/billings", {
-      ownerName: "Ehsan Warraich",
+      ownerName: "Test Owner A",
       items: [{ description: "Mystery item", quantity: 1, unitPrice: 100, inventoryItemId: 999999 }],
     });
     check("bill with unknown inventoryItemId still saves (no stock change)", ghost.status === 201, `status=${ghost.status}`);
@@ -736,7 +768,7 @@ async function main() {
   {
     const created = await json("POST", "/api/outbreaks", {
       disease: "Lumpy Skin Disease",
-      province: "Model Town, Lahore",
+      province: "Test region",
       advisory: "Vector control and vaccination",
       status: "active",
     });
@@ -746,9 +778,9 @@ async function main() {
     const byStatus = await json("GET", "/api/outbreaks?status=active");
     check("?status= filters outbreaks", byStatus.status === 200 && byStatus.data.every((o) => o.status === "active") && byStatus.data.some((o) => o.id === p2OutbreakId));
 
-    const byLocality = await json("GET", "/api/outbreaks?locality=LAHORE");
+    const byLocality = await json("GET", "/api/outbreaks?locality=TEST");
     check("?locality= matches case-insensitively", byLocality.data.some((o) => o.id === p2OutbreakId), `count=${byLocality.data?.length}`);
-    const notThere = await json("GET", "/api/outbreaks?locality=Karachi");
+    const notThere = await json("GET", "/api/outbreaks?locality=NoMatch");
     check("?locality= excludes non-matching areas", !notThere.data.some((o) => o.id === p2OutbreakId));
 
     const recent = await json("GET", "/api/outbreaks?days=7");
@@ -780,6 +812,14 @@ async function main() {
     const windowed = await json("GET", "/api/analytics/monthly?months=1");
     check("months window is applied", windowed.data?.months?.length <= 1);
   }
+
+  const logout = await fetch(`${BASE}/api/auth/logout`, { method: "POST", headers: { Cookie: sessionCookie } });
+  check("POST /api/auth/logout ends the session", logout.status === 204, `status=${logout.status}`);
+  sessionCookie = "";
+  const sessionAfterLogout = await fetch(`${BASE}/api/auth/session`);
+  check("session endpoint reports signed-out state", (await sessionAfterLogout.json()).authenticated === false);
+  const protectedAfterLogout = await fetch(`${BASE}/api/records`);
+  check("protected API rejects the logged-out session", protectedAfterLogout.status === 401, `status=${protectedAfterLogout.status}`);
 
   // ------------------------------------------------------------------ summary
   console.log("\n" + "─".repeat(60));

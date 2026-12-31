@@ -60,14 +60,15 @@ const Inventory = ({
     lowStockThreshold: 10,
   });
   const [forecast, setForecast] = useState<any>(null);
+  const [error, setError] = useState("");
 
   const lowOnly = filter.scope === "low";
 
   useEffect(() => {
     fetch("/api/inventory")
-      .then((res) => res.json())
+      .then(async (res) => { if (!res.ok) throw new Error((await res.json()).error || "Unable to load inventory."); return res.json(); })
       .then(setInventory)
-      .catch((err) => console.error("Fetch error:", err));
+      .catch((err) => setError(err instanceof Error ? err.message : "Unable to load inventory."));
   }, []);
 
   // Helper: Fetch Forecast
@@ -78,11 +79,12 @@ const Inventory = ({
       .catch((err) => console.error("Forecast error", err));
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!form.itemName || form.quantity <= 0 || form.cost <= 0) {
-      alert(t("Please fill all fields correctly", "براہ کرم تمام فیلڈز صحیح طریقے سے بھریں"));
+      setError(t("Please fill all fields correctly", "براہ کرم تمام فیلڈز صحیح طریقے سے بھریں"));
       return;
     }
+    setError("");
 
     const payload = {
       itemName: form.itemName,
@@ -91,18 +93,20 @@ const Inventory = ({
       lowStockThreshold: parseInt(form.lowStockThreshold.toString()),
     };
 
-    fetch("/api/inventory", {
+    try {
+      const created = await fetch("/api/inventory", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-    })
-      .then(() => {
-        setForm({ itemName: "", quantity: 0, cost: 0, lowStockThreshold: 10 });
-        return fetch("/api/inventory");
-      })
-      .then((res) => res.json())
-      .then(setInventory)
-      .catch((err) => console.error("Error adding inventory:", err));
+      });
+      if (!created.ok) throw new Error((await created.json()).error || "Unable to add inventory item.");
+      const refreshed = await fetch("/api/inventory");
+      if (!refreshed.ok) throw new Error("Item was added, but inventory could not be refreshed.");
+      setInventory(await refreshed.json());
+      setForm({ itemName: "", quantity: 0, cost: 0, lowStockThreshold: 10 });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to add inventory item.");
+    }
   };
 
   const handleDeduct = (id: number) => {
@@ -144,6 +148,7 @@ const Inventory = ({
         )}
         {lowCount > 0 && <strong style={{ color: "#fbbf24" }}> · {lowCount} {t("low on stock", "کم اسٹاک")}</strong>}
       </p>
+      {error && <p role="alert" style={{ color: "#fecaca", padding: 12, background: "#7f1d1d", borderRadius: 8 }}>{error}</p>}
 
       {lowOnly && (
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", padding: "12px 16px", backgroundColor: "#422006", border: "1px solid #854d0e", borderRadius: "8px", marginBottom: "16px" }}>

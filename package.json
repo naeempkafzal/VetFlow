@@ -8,8 +8,21 @@
     "start": "NODE_ENV=production tsx server/index.ts",
     "check": "tsc",
     "db:init": "tsx server/init-db.ts",
+    "operator:bootstrap": "node scripts/bootstrap-admin.mjs --write",
+    "operator:rotate": "node scripts/bootstrap-admin.mjs --rotate",
+    "operator:create": "node scripts/operator-users.mjs create",
+    "operator:list": "node scripts/operator-users.mjs list",
+    "operator:reset": "node scripts/operator-users.mjs reset",
+    "operator:disable": "node scripts/operator-users.mjs disable",
+    "db:backup": "node scripts/db-backup.mjs",
+    "db:restore": "node scripts/db-restore.mjs",
     "test:api": "node scripts/api-test.mjs",
-    "test:pg": "node scripts/pg-integration-test.mjs"
+    "test:pg": "node scripts/pg-integration-test.mjs",
+    "test:migration": "node scripts/migration-test.mjs",
+    "test:config": "tsx scripts/config-test.ts",
+    "test:backup-restore": "node scripts/backup-restore-test.mjs",
+    "preflight:deploy": "node --import tsx scripts/deployment-preflight.mjs",
+    "smoke:deploy": "node scripts/postdeploy-smoke.mjs"
   },
   "dependencies": {
     "@radix-ui/react-accordion": "^1.2.3",
@@ -40,6 +53,8 @@
     "@radix-ui/react-toggle-group": "^1.1.2",
     "@radix-ui/react-tooltip": "^1.1.8",
     "@tanstack/react-query": "^5.62.16",
+    "@types/connect-pg-simple": "^7.0.3",
+    "@types/express-session": "^1.18.2",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.0.0",
@@ -66,9 +81,7 @@
     "tailwindcss": "^4.0.0",
     "vaul": "^1.1.2",
     "wouter": "^3.9.0",
-    "zod": "^3.24.2",
-    "@types/connect-pg-simple": "^7.0.3",
-    "@types/express-session": "^1.18.2"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.18",
@@ -79,6 +92,7 @@
     "@types/react-dom": "^19.2.3",
     "@types/recharts": "^1.8.29",
     "@vitejs/plugin-react": "^4.7.0",
+    "embedded-postgres": "^19.0.0-beta.20",
     "tsx": "^4.21.0",
     "typescript": "^5.9.3",
     "vite": "^6.4.1"

@@ -1,8 +1,8 @@
 /**
  * Applies the PostgreSQL schema to the configured database.
  *
- * Usage:
- *   DATABASE_URL=postgres://user:pass@host:5432/vetflow npm run db:init
+ * Usage: configure DATABASE_URL in a protected .env or secret environment,
+ * then run npm run db:init.
  *
  * The schema is idempotent (CREATE TABLE IF NOT EXISTS), so this is safe to
  * run repeatedly. Also runs automatically on app boot when the database is
@@ -16,8 +16,7 @@ async function initDb() {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString || !/^postgres(ql)?:\/\//.test(connectionString)) {
     console.error(
-      "❌ DATABASE_URL must be a PostgreSQL connection string, e.g.\n" +
-        "   DATABASE_URL=postgres://user:pass@host:5432/vetflow npm run db:init",
+      "❌ DATABASE_URL must be a PostgreSQL connection string. Configure it in a protected .env or secret environment before running npm run db:init.",
     );
     process.exit(1);
   }

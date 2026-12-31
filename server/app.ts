@@ -3,9 +3,12 @@ import session from "express-session";
 import connectPgSimple from "connect-pg-simple";
 import compression from "compression";
 import cors from "cors";
+import { randomBytes } from "node:crypto";
 import { registerRoutes } from "./routes";
 import { initStorage, storageMode } from "./storage";
 import { pool } from "./db";
+import { loadRuntimeConfig } from "./config";
+import { countActiveOperators } from "./authentication";
 
 /**
  * Builds the Express application (middleware + API routes + error handler).
@@ -18,9 +21,20 @@ import { pool } from "./db";
  *                             server only; skipped on serverless platforms)
  */
 export async function createApp(options: { compression?: boolean } = {}) {
+  const config = loadRuntimeConfig();
+
   // Select the storage implementation (PostgreSQL or in-memory) before any
   // route can serve a request.
   await initStorage();
+  if (config.authMode === "required") {
+    if (storageMode !== "postgres" || !pool) {
+      throw new Error("AUTH_MODE=required needs a reachable PostgreSQL database; refusing to start without persistent accounts and sessions.");
+    }
+    const activeOperators = await countActiveOperators();
+    if (activeOperators < 1) {
+      throw new Error("AUTH_MODE=required has no active operator account. Run `npm run db:init`, then provision the first admin with `npm run operator:create` before starting the service.");
+    }
+  }
 
   const app = express();
 
@@ -32,12 +46,15 @@ export async function createApp(options: { compression?: boolean } = {}) {
   if (options.compression) {
     app.use(compression());
   }
-  app.use(
-    cors({
-      origin: process.env.CLIENT_URL || "*",
-      credentials: true,
-    }),
-  );
+  const allowedOrigins = config.allowedOrigins;
+  app.use(cors({
+    credentials: true,
+    origin(origin, callback) {
+      // Same-origin and non-browser clients do not send Origin.
+      if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
+      return callback(null, false);
+    },
+  }));
   // 12mb so visit attachments (lab reports / X-rays as data URLs) upload fine
   app.use(express.json({ limit: "12mb" }));
   app.use(express.urlencoded({ extended: false }));
@@ -45,7 +62,7 @@ export async function createApp(options: { compression?: boolean } = {}) {
   // --- Sessions ---
   // PostgreSQL-backed when a database is configured, otherwise in-memory.
   const sessionOptions: session.SessionOptions = {
-    secret: process.env.SESSION_SECRET || "change_this_secret_in_prod",
+    secret: config.sessionSecret || randomBytes(32).toString("hex"),
     resave: false,
     saveUninitialized: false,
     cookie: {
@@ -60,6 +77,19 @@ export async function createApp(options: { compression?: boolean } = {}) {
     sessionOptions.store = new PgSession({ pool, createTableIfMissing: true });
   }
   app.use(session(sessionOptions));
+
+  // Baseline browser hardening; HSTS is emitted only for TLS requests as seen
+  // by the configured trusted reverse proxy in production.
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    if (config.nodeEnv === "production" && _req.secure) {
+      res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
+    next();
+  });
 
   // --- Request logging ---
   app.use((req: Request, res: Response, next: NextFunction) => {

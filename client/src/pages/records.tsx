@@ -354,11 +354,11 @@ const Records = ({
                 </div>
                 <div>
                   <label style={labelStyle}>{t("Owner phone:", "مالک کا فون:")}</label>
-                  <input type="text" value={form.newOwnerPhone} onChange={(e) => setForm({ ...form, newOwnerPhone: e.target.value })} placeholder="+92 300 0000000" style={inputStyle} />
+                  <input type="text" value={form.newOwnerPhone} onChange={(e) => setForm({ ...form, newOwnerPhone: e.target.value })} placeholder="Owner phone number" style={inputStyle} />
                 </div>
                 <div>
                   <label style={labelStyle}>{t("Area / locality:", "علاقہ:")}</label>
-                  <input type="text" value={form.newOwnerArea} onChange={(e) => setForm({ ...form, newOwnerArea: e.target.value })} placeholder="Gulberg" style={inputStyle} />
+                  <input type="text" value={form.newOwnerArea} onChange={(e) => setForm({ ...form, newOwnerArea: e.target.value })} placeholder="Area / locality" style={inputStyle} />
                 </div>
               </div>
             )}
@@ -620,11 +620,11 @@ const Records = ({
               </div>
               <div>
                 <label style={labelStyle}>{t("Phone:", "فون:")}</label>
-                <input type="text" value={ownerForm.phone} onChange={(e) => setOwnerForm({ ...ownerForm, phone: e.target.value })} placeholder="+92 300 0000000" style={inputStyle} />
+                <input type="text" value={ownerForm.phone} onChange={(e) => setOwnerForm({ ...ownerForm, phone: e.target.value })} placeholder="Owner phone number" style={inputStyle} />
               </div>
               <div>
                 <label style={labelStyle}>{t("Area:", "علاقہ:")}</label>
-                <input type="text" value={ownerForm.area} onChange={(e) => setOwnerForm({ ...ownerForm, area: e.target.value })} placeholder="Gulberg, Lahore" style={inputStyle} />
+                <input type="text" value={ownerForm.area} onChange={(e) => setOwnerForm({ ...ownerForm, area: e.target.value })} placeholder="Area / locality" style={inputStyle} />
               </div>
             </div>
             <button type="submit" style={{ ...btn("#2563eb"), padding: "10px 16px", fontSize: "14px" }}>

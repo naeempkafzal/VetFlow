@@ -16,8 +16,8 @@ A veterinary practice management system built for veterinarians in Pakistan — 
 | **Outbreaks** | Disease outbreak reporting with status/locality/recency filters and a **Copy/Share advisory** formatter that produces a ready-to-send WhatsApp client advisory in any language mode |
 | **Analytics** | Monthly ledger with an explicit, documented formula (billed = Σ totals of non-voided bills; collected = Σ paid; outstanding = Σ balances), a period selector and **CSV export**. Productivity/loss estimates with the formula shown. AMR watchlist backed by the repeat-antibiotic flags |
 | **AMR safety** | Every visit mentioning antibiotics is checked against the animal's history: a **second antibiotic visit within the configurable window raises a non-blocking ⚠️ flag** (on the visit response, the Records page and the Analytics watchlist) — never blocks saving |
-| **Symptom Checker** | Knowledge-based diagnosis over a local disease database (FMD, HS, LSD, rabies, mastitis…), species-specific symptom lists |
-| **Tools** | AMR assessment scoring, farm productivity calculator, pet welfare scoring |
+| **Symptom Reference** | Local symptom information for common animal-health conditions; not a diagnostic or treatment tool |
+| **Tools** | AMR antibiotic-mention review, non-scored welfare observation checklist, and farm calculator with user-entered assumptions |
 
 **Automation engine:** on boot (and every 24 h) the server drafts:
 - vet-facing alerts — vaccinations due within 7 days, low-stock warnings — surfaced on the dashboard
@@ -26,37 +26,47 @@ A veterinary practice management system built for veterinarians in Pakistan — 
 ## Quick start
 
 ```bash
-npm install
-npm run dev        # development (Vite HMR + API on :5000)
+npm ci
+npm run operator:bootstrap
+npm run dev        # .env.example selects optional anonymous demo mode (Vite + API on :5000)
 ```
 
-Zero configuration: without a database the app runs in **in-memory demo mode** with realistic seed data, so every feature is testable immediately.
+The generated `.env` template selects `AUTH_MODE=optional` for a local, in-memory demo: requests may be anonymous and data is volatile. This is not private and is not suitable for production. The server defaults to `AUTH_MODE=required` if the flag is omitted.
 
 ### Production
 
 ```bash
-npm run build      # builds the client to dist/
+npm run operator:bootstrap
+# Configure AUTH_MODE=required, DATABASE_URL and SESSION_SECRET in the protected environment.
+npm ci
+npm run build
+# For a new database, provision the first operator before starting the app:
+npm run operator:create
 npm run start      # serves the built app + API on :5000
 ```
 
 ### PostgreSQL (persistent)
 
 ```bash
-export DATABASE_URL=postgres://user:pass@host:5432/vetflow
-npm run db:init    # apply the schema (also applied automatically on boot if missing)
+export AUTH_MODE=required
+export DATABASE_URL='<PostgreSQL URL from a protected secret store>'
+# Generate SESSION_SECRET locally with: npm run operator:bootstrap
+npm run db:init    # initialize a new database before the first account
+npm run operator:create  # prompts for username, display name, role and hidden password
 npm run start
 ```
 
-The app probes the database at boot: unreachable or non-PostgreSQL URLs fall back to in-memory mode instead of crashing. An empty database gets the schema created automatically, and **an existing database from an older VetFlow version is upgraded in place** with idempotent migrations (new tables/columns are added; existing data is untouched).
+In production the app requires PostgreSQL and fails startup if it is not configured or cannot be initialized; it will not silently fall back to volatile storage. Schema initialization/migrations run transactionally during startup. Back up the database before deploying schema changes and verify the app's startup logs before routing traffic.
 
 ## Testing
 
 ```bash
-npm run start &            # or npm run dev
-npm run test:api           # 161 end-to-end API checks covering the P0 core loop,
-                           # P1 stock/ledger guarantees and P2 analytics/AMR/outbreaks
-npm run test:pg            # the full suite against a real embedded PostgreSQL, twice
-                           # (fresh-db auto-schema + migration idempotency)
+npm run start &            # explicitly set AUTH_MODE=token and a test-only VETFLOW_ADMIN_TOKEN
+AUTH_MODE=token VETFLOW_ADMIN_TOKEN="$VETFLOW_ADMIN_TOKEN" npm run test:api
+npm run test:pg            # full API suite twice, plus account/optional/token auth checks
+npm run test:migration     # historical-schema upgrade and second-boot idempotency test
+npm run test:config        # required/invalid production configuration cases
+npm run test:backup-restore # isolated backup/checksum/restore safety drill
 ```
 
 The suite is data-driven and re-runnable: it verifies the complete core loop — create owner/animal → log visit & vaccine via protocol → conflict-checked appointment → invoice with partial/unpaid balance → payment nudge draft → mark sent → dashboard counts — plus stock auto-deduction (100 − 2×3 = 94, never re-deducted), settle/reopen/void reversibility, AMR flagging on repeat antibiotics, outbreak filters/advisory and the monthly analytics export matching ledger totals.
@@ -65,7 +75,7 @@ The suite is data-driven and re-runnable: it verifies the complete core loop —
 
 All endpoints under `/api`:
 
-- `GET /api/health` — status + active storage mode
+- `GET /api/health` — status + active storage and auth modes
 - `GET|POST /api/owners`, `GET /api/owners/:id` — owners with animal counts and running balance; creating reuses an existing owner when the phone matches
 - `GET|POST /api/records`, `GET /api/records/:id`, `GET /api/records/amr-flags`, `GET /api/records/:id/amr` — animals (alias: `/api/animals`); intake accepts `ownerId` or `ownerName` (+ phone/area), `weight`+`weightUnit`, `priorHistory`, `lastVaccineDate`
 - `GET|POST /api/visit-records` (`?animalId=`), `GET /api/visit-records/:id` — medical visits; the POST response carries a non-blocking `amrWarning` on repeat antibiotic use
@@ -81,15 +91,23 @@ All endpoints under `/api`:
 
 ## Configuration
 
-Environment variables (all optional):
+`npm run operator:bootstrap` creates a local `.env` and generated `SESSION_SECRET`; it refuses to overwrite an existing file. It generates a shared token only if the template explicitly selects `AUTH_MODE=token`. Production additionally requires `DATABASE_URL`, a unique `SESSION_SECRET`, and exact HTTPS origins if cross-origin. For `required` mode, create the initial operator before launching the service; the CLI prompts for the password without echoing it. Keep all real values in the protected `.env` or provider secret manager, never in Git or frontend build variables.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DATABASE_URL` | — | PostgreSQL connection string; otherwise in-memory demo mode |
+| `AUTH_MODE` | `required` if omitted; `.env.example` selects `optional` for local demo | `required`: individual accounts and session required; `optional`: account login plus anonymous API access; `token`: explicitly selected legacy shared-token mode |
+| `VETFLOW_ADMIN_TOKEN` | blank | Used only with `AUTH_MODE=token`; minimum 32 visible-ASCII characters |
+| `SESSION_SECRET` | random per process in development | Session signing secret; required in production (minimum 64 visible-ASCII characters) |
+| `DATABASE_URL` | — | PostgreSQL connection string; required in production and in `AUTH_MODE=required`; optional only for the non-private optional demo |
+| `CLIENT_URL` | same-origin only | Optional comma-separated allowed frontend origins for credentialed cross-origin requests |
 | `VETFLOW_MESSAGE_LANG` | `URDU_SCRIPT` | Language mode for owner messages: `URDU_SCRIPT`, `ROMAN_URDU` or `ENGLISH` |
-| `VETFLOW_CLINIC_NAME` | `VetFlow` | Clinic name used in message templates and advisories |
+| `VETFLOW_CLINIC_NAME` | blank | Optional client-approved clinic identity used in messages; VetFlow is the product name, not a clinic identity |
 | `AMR_WINDOW_DAYS` | `30` | Window for the repeat-antibiotic (AMR) flag |
 | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `TWILIO_WHATSAPP_FROM` | — | Enable automatic WhatsApp sending |
+
+Account mode supports individual username/password login, server-side sessions, logout, password reset, account disable, and session-version invalidation. Passwords are stored as salted Node `scrypt` hashes; login failures use generic errors and a 15-minute PostgreSQL-shared IP/account throttle (10 per IP/account pair; 50 per IP). Roles are stored and included in session identity, but route-level role authorization, MFA, and per-operator audit events are **not implemented**. `AUTH_MODE=optional` intentionally exposes the API to anonymous clients; `AUTH_MODE=token` retains one shared credential with no per-person revocation. See [operator access](OPERATIONS-ACCESS.md) and [UAT sign-off](UAT-SIGNOFF.md).
+
+Operational runbooks: [backup and restore](BACKUP-RESTORE.md), [deployment checklist](DEPLOYMENT-CHECKLIST.md), and [client UAT sign-off](UAT-SIGNOFF.md).
 
 ## WhatsApp owner reminders
 
@@ -101,11 +119,11 @@ Optional automatic sending (no button taps): create a Twilio account with WhatsA
 
 ### Vercel
 
-`api/index.ts` is the serverless bridge — `vercel.json` rewrites `/api/(.*)` to it; the SPA is served from `dist/`. Set `DATABASE_URL` (e.g. Neon) in the project env.
+`api/index.ts` is the serverless bridge — `vercel.json` rewrites `/api/(.*)` to it; the SPA is served from `dist/`. Set `AUTH_MODE=required`, `DATABASE_URL`, and `SESSION_SECRET` in project secrets; provision an operator account before routing traffic. `VETFLOW_ADMIN_TOKEN` is required only if deliberately choosing `AUTH_MODE=token`. Set `CLIENT_URL` if the browser client uses another origin. Confirm database-backed session persistence and login throttling with deployment UAT before production traffic.
 
 ### Render / Railway / Replit
 
-Use `npm run build` + `npm run start`. `.replit` is preconfigured.
+Use `npm run build` + `npm run start`; configure `AUTH_MODE=required`, `DATABASE_URL`, and `SESSION_SECRET` in the platform's secret manager and provision the initial operator account. `.replit` is preconfigured for development, not a substitute for production secrets or persistent storage.
 
 ## Stack
 

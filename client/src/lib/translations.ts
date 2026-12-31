@@ -2,7 +2,7 @@ export const translations = {
   en: {
     dashboard: {
       title: "Veterinary Dashboard",
-      welcome: "Welcome back, Dr. Veterinarian!",
+      welcome: "Welcome back",
       subtitle: "Manage your veterinary practice with comprehensive tools for livestock and pet care",
       stats: {
         totalAnimals: "Total Animals",

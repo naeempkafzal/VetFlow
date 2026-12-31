@@ -1,0 +1,32 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { loadRuntimeConfig } from "../server/config";
+
+let passed = 0;
+const check = (name: string, test: () => void) => { test(); passed++; console.log(`PASS ${name}`); };
+const token = randomBytes(32).toString("hex");
+const session = randomBytes(48).toString("hex");
+const database = "postgres://db.example.invalid/vetflow";
+const production = { NODE_ENV: "production", AUTH_MODE: "required", SESSION_SECRET: session, DATABASE_URL: database };
+const tokenProduction = { NODE_ENV: "production", AUTH_MODE: "token", VETFLOW_ADMIN_TOKEN: token, SESSION_SECRET: session, DATABASE_URL: database };
+
+check("valid account-required production environment is accepted", () => assert.equal(loadRuntimeConfig(production).authMode, "required"));
+check("auth mode defaults safely to required", () => assert.equal(loadRuntimeConfig({ NODE_ENV: "production", SESSION_SECRET: session, DATABASE_URL: database }).authMode, "required"));
+check("default required mode fails without persistent PostgreSQL", () => assert.throws(() => loadRuntimeConfig({}), /DATABASE_URL is required when AUTH_MODE=required/));
+check("explicit optional demo mode accepts no database outside production", () => assert.equal(loadRuntimeConfig({ AUTH_MODE: "optional" }).databaseUrl, undefined));
+check("production session secret is required", () => assert.throws(() => loadRuntimeConfig({ ...production, SESSION_SECRET: "" }), /SESSION_SECRET is required/));
+check("short production session secret fails", () => assert.throws(() => loadRuntimeConfig({ ...production, SESSION_SECRET: "x".repeat(32) }), /at least 64 characters/));
+check("production database is required in every mode", () => assert.throws(() => loadRuntimeConfig({ NODE_ENV: "production", AUTH_MODE: "optional", SESSION_SECRET: session }), /DATABASE_URL is required in production/));
+check("required accounts mode demands PostgreSQL in development too", () => assert.throws(() => loadRuntimeConfig({ AUTH_MODE: "required" }), /DATABASE_URL is required when AUTH_MODE=required/));
+check("unknown auth mode fails", () => assert.throws(() => loadRuntimeConfig({ AUTH_MODE: "disabled" }), /AUTH_MODE must be required, optional, or token/));
+check("legacy token mode is explicitly accepted with a valid token", () => assert.equal(loadRuntimeConfig(tokenProduction).authMode, "token"));
+check("legacy token mode requires its shared token", () => assert.throws(() => loadRuntimeConfig({ NODE_ENV: "development", AUTH_MODE: "token" }), /VETFLOW_ADMIN_TOKEN is required/));
+check("short legacy token fails", () => assert.throws(() => loadRuntimeConfig({ NODE_ENV: "development", AUTH_MODE: "token", VETFLOW_ADMIN_TOKEN: "short" }), /at least 32 characters/));
+check("shared token is rejected outside explicit token mode", () => assert.throws(() => loadRuntimeConfig({ ...production, VETFLOW_ADMIN_TOKEN: token }), /accepted only when AUTH_MODE=token/));
+check("non-PostgreSQL database URL fails", () => assert.throws(() => loadRuntimeConfig({ ...production, DATABASE_URL: "mysql://db/name" }), /PostgreSQL connection URL/));
+check("production HTTP browser origin fails", () => assert.throws(() => loadRuntimeConfig({ ...production, CLIENT_URL: "http://app.example.invalid" }), /must use HTTPS in production/));
+check("path-bearing CORS entry fails", () => assert.throws(() => loadRuntimeConfig({ ...production, CLIENT_URL: "https://app.example.invalid/path" }), /origins only/));
+check("valid HTTPS origins are normalized", () => assert.deepEqual(loadRuntimeConfig({ ...production, CLIENT_URL: "https://app.example.invalid/" }).allowedOrigins, ["https://app.example.invalid"]));
+check("partial Twilio credentials fail", () => assert.throws(() => loadRuntimeConfig({ ...production, TWILIO_ACCOUNT_SID: "AC" }), /must be set together/));
+check("invalid port fails", () => assert.throws(() => loadRuntimeConfig({ ...production, PORT: "70000" }), /PORT must be an integer/));
+console.log(`RESULT: ${passed} passed, 0 failed`);

@@ -159,7 +159,7 @@ const Billing = ({
 
   // Invoice view
   const [invoice, setInvoice] = useState<Bill | null>(null);
-  const [clinic, setClinic] = useState(() => localStorage.getItem("vetflow-clinic") || "VetFlow Veterinary Clinic");
+  const [clinic, setClinic] = useState(() => localStorage.getItem("vetflow-clinic") || "");
   const [payDetails, setPayDetails] = useState<ReceiptPaymentDetails>(() =>
     JSON.parse(localStorage.getItem("vetflow-payments") || "{}"),
   );
@@ -258,26 +258,26 @@ const Billing = ({
     }
   };
 
-  const recordPayment = async () => {
-    if (!payPanel) return;
+  const recordPayment = async (payment = payPanel) => {
+    if (!payment) return;
     setError(null);
-    const amount = parseFloat(payPanel.amount);
+    const amount = parseFloat(payment.amount);
     if (!Number.isFinite(amount) || amount <= 0) {
       setError(t("Enter a valid payment amount.", "درست رقم درج کریں۔"));
       return;
     }
-    const res = await fetch(`/api/billings/${payPanel.billId}/payment`, {
+    const res = await fetch(`/api/billings/${payment.billId}/payment`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ amount, method: payPanel.method }),
+      body: JSON.stringify({ amount, method: payment.method }),
     });
     const data = await res.json();
     if (!res.ok) {
       setError(data.error || "Failed to record payment");
       return;
     }
-    setBills((cur) => cur.map((b) => (b.id === payPanel.billId ? data : b)));
-    setInvoice((cur) => (cur && cur.id === payPanel.billId ? data : cur));
+    setBills((cur) => cur.map((b) => (b.id === payment.billId ? data : b)));
+    setInvoice((cur) => (cur && cur.id === payment.billId ? data : cur));
     setPayPanel(null);
   };
 
@@ -378,11 +378,7 @@ const Billing = ({
                 </select>
               </div>
               <button
-                onClick={() => {
-                  setPayPanel({ billId: invoice.id, amount: panelAmount, method: panelMethod });
-                  // defer so state is set before submit reads it
-                  setTimeout(() => recordPayment(), 0);
-                }}
+                onClick={() => recordPayment({ billId: invoice.id, amount: panelAmount, method: panelMethod })}
                 style={btn("#16a34a")}
               >
                 {t("Add payment", "ادائیگی شامل کریں")}
@@ -504,11 +500,11 @@ const Billing = ({
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "12px" }}>
             <div>
               <label style={{ ...labelStyle, fontSize: "12px" }}>JazzCash:</label>
-              <input type="text" value={payDetails.jazzcash ?? ""} onChange={(e) => savePayDetails({ ...payDetails, jazzcash: e.target.value || undefined })} placeholder="0300-1234567" style={inputStyle} />
+              <input type="text" value={payDetails.jazzcash ?? ""} onChange={(e) => savePayDetails({ ...payDetails, jazzcash: e.target.value || undefined })} placeholder="[clinic payment number]" style={inputStyle} />
             </div>
             <div>
               <label style={{ ...labelStyle, fontSize: "12px" }}>Easypaisa:</label>
-              <input type="text" value={payDetails.easypaisa ?? ""} onChange={(e) => savePayDetails({ ...payDetails, easypaisa: e.target.value || undefined })} placeholder="0300-1234567" style={inputStyle} />
+              <input type="text" value={payDetails.easypaisa ?? ""} onChange={(e) => savePayDetails({ ...payDetails, easypaisa: e.target.value || undefined })} placeholder="[clinic payment number]" style={inputStyle} />
             </div>
             <div>
               <label style={{ ...labelStyle, fontSize: "12px" }}>IBAN / Bank:</label>
@@ -516,7 +512,7 @@ const Billing = ({
             </div>
             <div>
               <label style={{ ...labelStyle, fontSize: "12px" }}>{t("Contact:", "رابطہ:")}</label>
-              <input type="text" value={payDetails.phone ?? ""} onChange={(e) => savePayDetails({ ...payDetails, phone: e.target.value || undefined })} placeholder="0300-1234567" style={inputStyle} />
+              <input type="text" value={payDetails.phone ?? ""} onChange={(e) => savePayDetails({ ...payDetails, phone: e.target.value || undefined })} placeholder="[clinic contact number]" style={inputStyle} />
             </div>
           </div>
         </div>
@@ -812,7 +808,7 @@ const Billing = ({
                         ))}
                       </select>
                     </div>
-                    <button onClick={recordPayment} style={btn("#16a34a")}>
+                    <button onClick={() => recordPayment()} style={btn("#16a34a")}>
                       {t("Record payment", "ادائیگی درج کریں")}
                     </button>
                     <button onClick={() => setPayPanel(null)} style={btn("#334155")}>

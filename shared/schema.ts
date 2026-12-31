@@ -1,6 +1,26 @@
 import { pgTable, text, serial, integer, timestamp, boolean, numeric } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 
+export const appUsers = pgTable("app_users", {
+  id: serial("id").primaryKey(),
+  username: text("username").notNull().unique(),
+  displayName: text("display_name").notNull(),
+  role: text("role").notNull(),
+  passwordHash: text("password_hash").notNull(),
+  isActive: boolean("is_active").notNull().default(true),
+  sessionVersion: integer("session_version").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+});
+
+export const authLoginLimits = pgTable("auth_login_limits", {
+  throttleKey: text("throttle_key").primaryKey(),
+  windowStartedAt: timestamp("window_started_at", { withTimezone: true }).notNull().defaultNow(),
+  attempts: integer("attempts").notNull().default(0),
+  lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 // Owners Table (clients) — one owner has many animals
 export const owners = pgTable("owners", {
   id: serial("id").primaryKey(),
@@ -182,20 +202,26 @@ export const ownerMessages = pgTable("owner_messages", {
 });
 
 // Insert Schemas
-export const insertOwnerSchema = createInsertSchema(owners).omit({ id: true });
-export const insertAnimalSchema = createInsertSchema(animals).omit({ id: true });
-export const insertVisitSchema = createInsertSchema(visitRecords).omit({ id: true });
-export const insertVisitAttachmentSchema = createInsertSchema(visitAttachments).omit({ id: true });
-export const insertInventorySchema = createInsertSchema(inventory).omit({ id: true });
-export const insertVaccinationSchema = createInsertSchema(vaccinations).omit({ id: true });
-export const insertVaccineProtocolSchema = createInsertSchema(vaccineProtocols).omit({ id: true });
-export const insertOutbreakSchema = createInsertSchema(outbreaks).omit({ id: true });
-export const insertAppointmentSchema = createInsertSchema(appointments).omit({ id: true });
-export const insertBillingsSchema = createInsertSchema(billings).omit({ id: true });
-export const insertBillItemSchema = createInsertSchema(billItems).omit({ id: true, billId: true });
-export const insertBillPaymentSchema = createInsertSchema(billPayments).omit({ id: true, billId: true });
-export const insertNotificationsSchema = createInsertSchema(notifications).omit({ id: true });
-export const insertOwnerMessageSchema = createInsertSchema(ownerMessages).omit({ id: true });
+// drizzle-zod's generated Zod 4 object types currently infer the omit key as
+// `never` for Drizzle table columns. The runtime schema still has these keys;
+// cast only the omit mask so validation and generated schema shape are intact.
+const omitGeneratedColumns = (schema: ReturnType<typeof createInsertSchema>, keys: Record<string, true>) =>
+  (schema as any).omit(keys);
+
+export const insertOwnerSchema = omitGeneratedColumns(createInsertSchema(owners), { id: true });
+export const insertAnimalSchema = omitGeneratedColumns(createInsertSchema(animals), { id: true });
+export const insertVisitSchema = omitGeneratedColumns(createInsertSchema(visitRecords), { id: true });
+export const insertVisitAttachmentSchema = omitGeneratedColumns(createInsertSchema(visitAttachments), { id: true });
+export const insertInventorySchema = omitGeneratedColumns(createInsertSchema(inventory), { id: true });
+export const insertVaccinationSchema = omitGeneratedColumns(createInsertSchema(vaccinations), { id: true });
+export const insertVaccineProtocolSchema = omitGeneratedColumns(createInsertSchema(vaccineProtocols), { id: true });
+export const insertOutbreakSchema = omitGeneratedColumns(createInsertSchema(outbreaks), { id: true });
+export const insertAppointmentSchema = omitGeneratedColumns(createInsertSchema(appointments), { id: true });
+export const insertBillingsSchema = omitGeneratedColumns(createInsertSchema(billings), { id: true });
+export const insertBillItemSchema = omitGeneratedColumns(createInsertSchema(billItems), { id: true, billId: true });
+export const insertBillPaymentSchema = omitGeneratedColumns(createInsertSchema(billPayments), { id: true, billId: true });
+export const insertNotificationsSchema = omitGeneratedColumns(createInsertSchema(notifications), { id: true });
+export const insertOwnerMessageSchema = omitGeneratedColumns(createInsertSchema(ownerMessages), { id: true });
 
 // Types
 export type Owner = typeof owners.$inferSelect;

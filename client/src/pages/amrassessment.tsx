@@ -1,101 +1,49 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+
+interface AmrFlag {
+  animalId: number;
+  animalName: string;
+  count: number;
+  windowDays: number;
+}
 
 const AMRAssessment = ({ language = "en" }: { language?: string }) => {
   const t = (en: string, ur: string) => language === "en" ? en : ur;
-  const [healthData, setHealthData] = useState("");
-  const [visitPatterns, setVisitPatterns] = useState("");
-  const [score, setScore] = useState<number | null>(null);
+  const [flags, setFlags] = useState<AmrFlag[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const visitCount = parseInt(visitPatterns) || 0;
-    const healthScore = healthData.toLowerCase() === "good" ? 80 : 40;
-    setScore(healthScore - visitCount * 5);
-  };
+  useEffect(() => {
+    let active = true;
+    fetch("/api/records/amr-flags")
+      .then(async (response) => {
+        if (!response.ok) throw new Error((await response.json()).error || "Unable to load AMR flags.");
+        return response.json() as Promise<AmrFlag[]>;
+      })
+      .then((data) => { if (active) setFlags(data); })
+      .catch((err) => { if (active) setError(err instanceof Error ? err.message : "Unable to load AMR flags."); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
 
   return (
-    <div style={{ maxWidth: "1280px", margin: "0 auto", padding: "16px" }}>
-      <h1 style={{ fontSize: "30px", fontWeight: "bold", marginBottom: "8px", color: "#f1f5f9" }}>
-        {t("AMR Assessment Scoring", "ای ایم آر تشخیص سکورنگ")}
-      </h1>
-      <div
-        style={{
-          padding: "24px",
-          backgroundColor: "#1e293b",
-          borderRadius: "8px",
-          boxShadow: "0 4px 6px -1px rgb(0 0 0 / 0.3)",
-          maxWidth: "448px",
-        }}
-      >
-        <form onSubmit={handleSubmit}>
-          <div style={{ marginBottom: "16px" }}>
-            <label style={{ display: "block", fontSize: "14px", fontWeight: "500", color: "#cbd5e1", marginBottom: "4px" }}>
-              {t("Health Data (good/poor):", "صحت کا ڈیٹا (اچھا/غریب):")}
-            </label>
-            <input
-              type="text"
-              value={healthData}
-              onChange={(e) => setHealthData(e.target.value)}
-              required
-              style={{
-                marginTop: "4px",
-                padding: "8px",
-                width: "100%",
-                border: "1px solid #334155",
-                borderRadius: "4px",
-                fontSize: "14px",
-                backgroundColor: "#0f172a",
-                color: "#f1f5f9"
-              }}
-            />
-          </div>
-          <div style={{ marginBottom: "16px" }}>
-            <label style={{ display: "block", fontSize: "14px", fontWeight: "500", color: "#cbd5e1", marginBottom: "4px" }}>
-              {t("Visit Patterns (number):", "وزٹ کے پیٹرن (نمبر):")}
-            </label>
-            <input
-              type="number"
-              value={visitPatterns}
-              onChange={(e) => setVisitPatterns(e.target.value)}
-              required
-              style={{
-                marginTop: "4px",
-                padding: "8px",
-                width: "100%",
-                border: "1px solid #334155",
-                borderRadius: "4px",
-                fontSize: "14px",
-                backgroundColor: "#0f172a",
-                color: "#f1f5f9"
-              }}
-            />
-          </div>
-          <button
-            type="submit"
-            style={{
-              width: "100%",
-              padding: "8px 16px",
-              backgroundColor: "#2563eb",
-              color: "#fff",
-              borderRadius: "4px",
-              border: "none",
-              fontSize: "14px",
-              fontWeight: "500",
-              cursor: "pointer",
-            }}
-          >
-            {t("Calculate Score", "سکور کا حساب لگائیں")}
-          </button>
-        </form>
-      </div>
-      {score !== null && (
-        <div style={{ marginTop: "24px", padding: "16px", backgroundColor: "#1e293b", borderRadius: "8px", color: "#f1f5f9" }}>
-          <p style={{ fontSize: "16px" }}>
-            {t(`AMR Assessment Score: ${score}`, `ای ایم آر تشخیص سکور: ${score}`)}
-          </p>
-        </div>
+    <main style={{ maxWidth: 960, margin: "0 auto", padding: 24, color: "#f1f5f9" }}>
+      <h1>{t("Antibiotic exposure review", "اینٹی بایوٹک استعمال کا جائزہ")}</h1>
+      <p style={{ color: "#cbd5e1" }}>{t("This list flags repeated antibiotic mentions in recent visit records. It is a review prompt, not an antimicrobial-resistance diagnosis or prescribing recommendation.", "یہ فہرست حالیہ وزٹ ریکارڈز میں اینٹی بایوٹک کے بار بار ذکر کو نمایاں کرتی ہے۔ یہ طبی جائزے کی یاد دہانی ہے، مزاحمت کی تشخیص یا دوا تجویز کرنے کی ہدایت نہیں۔")}</p>
+      {loading && <p role="status">{t("Loading records…", "ریکارڈ لوڈ ہو رہے ہیں…")}</p>}
+      {error && <p role="alert" style={{ color: "#fca5a5" }}>{error}</p>}
+      {!loading && !error && flags.length === 0 && <p>{t("No animals are currently flagged by the configured repeat-mention rule.", "موجودہ اصول کے تحت کسی جانور کو بار بار ذکر کے لیے نشان زد نہیں کیا گیا۔")}</p>}
+      {!loading && !error && flags.length > 0 && (
+        <ul style={{ listStyle: "none", padding: 0, display: "grid", gap: 12 }}>
+          {flags.map((flag) => (
+            <li key={flag.animalId} style={{ padding: 16, background: "#1e293b", border: "1px solid #334155", borderRadius: 8 }}>
+              <strong>{flag.animalName}</strong> <span>#{flag.animalId}</span>
+              <p style={{ marginBottom: 0 }}>{t(`${flag.count} antibiotic-related visits mentioned within ${flag.windowDays} days. Review the record and confirm clinical context.`, `${flag.windowDays} دن میں اینٹی بایوٹک سے متعلق ${flag.count} وزٹس کا ذکر ہے۔ ریکارڈ اور طبی صورتحال کا جائزہ لیں۔`)}</p>
+            </li>
+          ))}
+        </ul>
       )}
-    </div>
+    </main>
   );
 };
 

@@ -2,100 +2,35 @@ import { useState } from "react";
 
 const PetWelfare = ({ language = "en" }: { language?: string }) => {
   const t = (en: string, ur: string) => language === "en" ? en : ur;
-  const [healthData, setHealthData] = useState("");
-  const [visitPatterns, setVisitPatterns] = useState("");
-  const [score, setScore] = useState<number | null>(null);
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const visitCount = parseInt(visitPatterns) || 0;
-    const healthScore = healthData.toLowerCase() === "good" ? 80 : 40;
-    setScore(healthScore - visitCount * 5);
-  };
+  const domains = [
+    ["food", "Food and water access", "خوراک اور پانی کی دستیابی"],
+    ["comfort", "Comfort, shelter and rest", "آرام، پناہ اور نیند"],
+    ["health", "Signs of pain, injury or illness", "درد، چوٹ یا بیماری کی علامات"],
+    ["behavior", "Ability to move and show normal behavior", "حرکت اور معمول کے رویّے کی صلاحیت"],
+    ["distress", "Fear, stress or social distress", "خوف، دباؤ یا سماجی پریشانی"],
+  ] as const;
+  const [observed, setObserved] = useState<string[]>([]);
 
   return (
-    <div style={{ maxWidth: "1280px", margin: "0 auto", padding: "16px" }}>
-      <h1 style={{ fontSize: "30px", fontWeight: "bold", marginBottom: "8px", color: "#f1f5f9" }}>
-        {t("Pet Welfare Scoring", "پالتو جانور کی فلاح و بہبود کا سکورنگ")}
-      </h1>
-      <div
-        style={{
-          padding: "24px",
-          backgroundColor: "#1e293b",
-          borderRadius: "8px",
-          boxShadow: "0 4px 6px -1px rgb(0 0 0 / 0.3)",
-          maxWidth: "448px",
-        }}
-      >
-        <form onSubmit={handleSubmit}>
-          <div style={{ marginBottom: "16px" }}>
-            <label style={{ display: "block", fontSize: "14px", fontWeight: "500", color: "#cbd5e1", marginBottom: "4px" }}>
-              {t("Health Data (good/poor):", "صحت کا ڈیٹا (اچھا/غریب):")}
-            </label>
-            <input
-              type="text"
-              value={healthData}
-              onChange={(e) => setHealthData(e.target.value)}
-              required
-              style={{
-                marginTop: "4px",
-                padding: "8px",
-                width: "100%",
-                border: "1px solid #334155",
-                borderRadius: "4px",
-                fontSize: "14px",
-                backgroundColor: "#0f172a",
-                color: "#f1f5f9"
-              }}
-            />
-          </div>
-          <div style={{ marginBottom: "16px" }}>
-            <label style={{ display: "block", fontSize: "14px", fontWeight: "500", color: "#cbd5e1", marginBottom: "4px" }}>
-              {t("Visit Patterns (number):", "وزٹ کے پیٹرن (نمبر):")}
-            </label>
-            <input
-              type="number"
-              value={visitPatterns}
-              onChange={(e) => setVisitPatterns(e.target.value)}
-              required
-              style={{
-                marginTop: "4px",
-                padding: "8px",
-                width: "100%",
-                border: "1px solid #334155",
-                borderRadius: "4px",
-                fontSize: "14px",
-                backgroundColor: "#0f172a",
-                color: "#f1f5f9"
-              }}
-            />
-          </div>
-          <button
-            type="submit"
-            style={{
-              width: "100%",
-              padding: "8px 16px",
-              backgroundColor: "#2563eb",
-              color: "#fff",
-              borderRadius: "4px",
-              border: "none",
-              fontSize: "14px",
-              fontWeight: "500",
-              cursor: "pointer",
-            }}
-          >
-            {t("Calculate Score", "سکور کا حساب لگائیں")}
-          </button>
-        </form>
-      </div>
-      {score !== null && (
-        <div style={{ marginTop: "24px", padding: "16px", backgroundColor: "#1e293b", borderRadius: "8px", color: "#f1f5f9" }}>
-          <p style={{ fontSize: "16px" }}>
-            {t(`Pet Welfare Score: ${score}`, `پالتو جانور کی فلاح و بہبود کا سکور: ${score}`)}
-          </p>
-        </div>
+    <main style={{ maxWidth: 960, margin: "0 auto", padding: 24, color: "#f1f5f9" }}>
+      <h1>{t("Animal welfare observation checklist", "جانوروں کی فلاح کا مشاہداتی جائزہ")}</h1>
+      <p style={{ color: "#cbd5e1" }}>{t("Use these prompts to record areas that need follow-up. This checklist is not a validated score or a substitute for veterinary assessment.", "ان نکات سے مزید توجہ کے شعبے نوٹ کریں۔ یہ فہرست تصدیق شدہ اسکور یا ویٹرنری معائنے کا متبادل نہیں ہے۔")}</p>
+      <section aria-label={t("Observation domains", "مشاہدے کے شعبے")} style={{ display: "grid", gap: 12 }}>
+        {domains.map(([id, en, ur]) => (
+          <label key={id} style={{ display: "flex", gap: 12, alignItems: "flex-start", padding: 16, background: "#1e293b", border: "1px solid #334155", borderRadius: 8 }}>
+            <input type="checkbox" checked={observed.includes(id)} onChange={(event) => setObserved((current) => event.target.checked ? [...current, id] : current.filter((value) => value !== id))} />
+            <span>{t(en, ur)}</span>
+          </label>
+        ))}
+      </section>
+      {observed.length > 0 && (
+        <section aria-live="polite" style={{ marginTop: 20, padding: 16, background: "#422006", color: "#fde68a", borderRadius: 8 }}>
+          <strong>{t("Areas marked for follow-up", "مزید جائزے کے لیے نشان زد شعبے")}</strong>
+          <ul>{domains.filter(([id]) => observed.includes(id)).map(([, en, ur]) => <li key={en}>{t(en, ur)}</li>)}</ul>
+          <p>{t("If the animal appears in pain, is injured, cannot access water, or has sudden behavior changes, contact a veterinarian promptly.", "اگر جانور درد میں ہو، زخمی ہو، پانی تک رسائی نہ ہو یا رویّے میں اچانک تبدیلی ہو تو جلد ویٹرنری ڈاکٹر سے رابطہ کریں۔")}</p>
+        </section>
       )}
-    </div>
+    </main>
   );
 };
 

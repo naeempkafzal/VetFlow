@@ -180,7 +180,7 @@ const Messages = ({ language }: { language: string }) => {
               type="text"
               value={compose.phone}
               onChange={(e) => setCompose({ ...compose, phone: e.target.value })}
-              placeholder="+92 300 1234567"
+              placeholder="Owner phone number"
               style={inputStyle}
             />
           </div>

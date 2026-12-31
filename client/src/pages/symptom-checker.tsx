@@ -1,195 +1,83 @@
 import { useState } from "react";
 import { diseases, getCommonSymptoms } from "@/lib/disease-knowledge";
 
+const speciesOptions = [
+  ["cow", "Cow", "گائے"],
+  ["buffalo", "Buffalo", "بھینس"],
+  ["goat", "Goat", "بکری"],
+  ["dog", "Dog", "کتا"],
+  ["cat", "Cat", "بلی"],
+] as const;
+
 const SymptomChecker = ({ language = "en" }: { language?: string }) => {
   const t = (en: string, ur: string) => language === "en" ? en : ur;
   const [species, setSpecies] = useState("");
   const [selectedSymptoms, setSelectedSymptoms] = useState<string[]>([]);
-  const [severity, setSeverity] = useState(50);
   const [results, setResults] = useState<any[]>([]);
+  const [submitted, setSubmitted] = useState(false);
+  const [error, setError] = useState("");
 
-  const toggleSymptom = (symptom: string) => {
-    setSelectedSymptoms(prev =>
-      prev.includes(symptom) ? prev.filter(s => s !== symptom) : [...prev, symptom]
-    );
+  const symptoms = species ? getCommonSymptoms(species) : [];
+  const symptomUrdu = (symptom: string) => {
+    const entry = diseases.find((disease) => disease.symptoms.includes(symptom) && disease.symptomsUrdu?.length);
+    return entry?.symptomsUrdu?.[entry.symptoms.indexOf(symptom)] || symptom;
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!species) {
-      setResults([]);
+  const compare = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!species || selectedSymptoms.length === 0) {
+      setError(t("Select a species and at least one observed symptom.", "نوع اور کم از کم ایک دیکھی گئی علامت منتخب کریں۔"));
       return;
     }
-
-    // Diseases that can affect this species, ranked by how many of the
-    // selected symptoms appear in their symptom descriptions.
-    const scored = diseases
-      .filter((d) => d.species.includes(species))
-      .map((d) => {
-        const matches = selectedSymptoms.filter((sel) =>
-          d.symptoms.some((s) => s.toLowerCase().includes(sel.toLowerCase())),
-        ).length;
-        return { ...d, matches };
-      })
-      .filter((d) => d.matches > 0)
+    setError("");
+    setSubmitted(true);
+    const matches = diseases
+      .filter((disease) => disease.species.includes(species))
+      .map((disease) => ({
+        name: language === "en" ? disease.name : disease.nameUrdu,
+        matches: selectedSymptoms.filter((selected) => disease.symptoms.some((symptom) => symptom.toLowerCase().includes(selected.toLowerCase()))).length,
+      }))
+      .filter((disease) => disease.matches > 0)
       .sort((a, b) => b.matches - a.matches);
-
-    setResults(scored);
+    setResults(matches);
   };
 
   return (
-    <div style={{ maxWidth: "1280px", margin: "0 auto", padding: "16px" }}>
-      <h1 style={{ fontSize: "30px", fontWeight: "bold", marginBottom: "8px", color: "#f1f5f9" }}>
-        {t("AI Symptom Checker", "AI علامات چیکر")}
-      </h1>
-      <p style={{ color: "#cbd5e1", marginBottom: "24px" }}>
-        {t("Select symptoms and species for diagnostic suggestions.", "تشخیص کے مشوروں کے لیے علامات اور قسم منتخب کریں.")}
-      </p>
-
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: "24px" }}>
-        
-        {/* Input Form */}
-        <div
-          style={{
-            padding: "24px",
-            backgroundColor: "#1e293b",
-            borderRadius: "8px",
-            boxShadow: "0 4px 6px -1px rgb(0 0 0 / 0.3)",
-          }}
-        >
-          <form onSubmit={handleSubmit}>
-            <div style={{ marginBottom: "16px" }}>
-              <label style={{ display: "block", fontSize: "14px", fontWeight: "500", color: "#cbd5e1", marginBottom: "8px" }}>
-                {t("Species (Livestock / Pets):", "نوع (مویشی / پالتو جانور):")}
+    <main style={{ maxWidth: 1000, margin: "0 auto", padding: 24, color: "#f1f5f9" }}>
+      <h1>{t("Symptom reference", "علامات کا حوالہ")}</h1>
+      <p style={{ color: "#cbd5e1" }}>{t("Compare observed symptoms with a local reference list. Match counts are not probabilities, diagnoses, or prescribing advice.", "دیکھی گئی علامات کا مقامی فہرست سے تقابل کریں۔ مماثلت کی تعداد امکان، تشخیص یا دوا تجویز کرنے کی ہدایت نہیں ہے۔")}</p>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))", gap: 20 }}>
+        <form onSubmit={compare} style={{ padding: 20, background: "#1e293b", borderRadius: 8 }}>
+          <label htmlFor="species">{t("Species", "نوع")}</label>
+          <select id="species" value={species} required onChange={(event) => { setSpecies(event.target.value); setSelectedSymptoms([]); setResults([]); setSubmitted(false); setError(""); }} style={{ display: "block", width: "100%", padding: 9, margin: "8px 0 18px", background: "#0f172a", color: "#f1f5f9" }}>
+            <option value="">{t("Select…", "منتخب کریں…")}</option>
+            {speciesOptions.map(([value, en, ur]) => <option key={value} value={value}>{t(en, ur)}</option>)}
+          </select>
+          <fieldset style={{ border: 0, padding: 0, margin: 0 }}>
+            <legend style={{ marginBottom: 10 }}>{t("Observed symptoms", "دیکھی گئی علامات")}</legend>
+            {!species && <p style={{ color: "#94a3b8" }}>{t("Choose a species first.", "پہلے نوع منتخب کریں۔")}</p>}
+            {symptoms.map((symptom) => (
+              <label key={symptom} style={{ display: "flex", gap: 8, alignItems: "center", margin: "8px 0" }}>
+                <input type="checkbox" checked={selectedSymptoms.includes(symptom)} onChange={(event) => setSelectedSymptoms((current) => event.target.checked ? [...current, symptom] : current.filter((value) => value !== symptom))} />
+                {language === "en" ? symptom : symptomUrdu(symptom)}
               </label>
-              <select
-                value={species}
-                onChange={(e) => setSpecies(e.target.value)}
-                required
-                style={{
-                  marginTop: "4px",
-                  padding: "8px",
-                  width: "100%",
-                  border: "1px solid #334155",
-                  borderRadius: "4px",
-                  fontSize: "14px",
-                  backgroundColor: "#0f172a",
-                  color: "#f1f5f9"
-                }}
-              >
-                <option value="">{t("Select...", "منتخب کریں...")}</option>
-                <option value="cow">{t("Cow", "گائے")}</option>
-                <option value="buffalo">{t("Buffalo", "بھینس")}</option>
-                <option value="goat">{t("Goat", "بکری")}</option>
-                <option value="dog">{t("Dog", "کتا")}</option>
-                <option value="cat">{t("Cat", "بلی")}</option>
-              </select>
-            </div>
-
-            <div style={{ marginBottom: "16px" }}>
-              <label style={{ display: "block", fontSize: "14px", fontWeight: "500", color: "#cbd5e1", marginBottom: "8px" }}>
-                {t("Observed Symptoms:", "مشاہدہ علامات:")}
-              </label>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
-                {(species ? getCommonSymptoms(species) : ["Fever", "Cough", "Lameness", "Swelling", "Diarrhea", "Paralysis", "Aggression", "Loss of Appetite"]).map((symptom) => (
-                  <label key={symptom} style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer", fontSize: "13px", color: "#cbd5e1" }}>
-                    <input
-                      type="checkbox"
-                      checked={selectedSymptoms.includes(symptom)}
-                      onChange={() => toggleSymptom(symptom)}
-                      style={{ width: "16px", height: "16px" }}
-                    />
-                    {symptom}
-                  </label>
-                ))}
-              </div>
-            </div>
-
-            <div style={{ marginBottom: "16px" }}>
-              <label style={{ display: "block", fontSize: "14px", fontWeight: "500", color: "#cbd5e1", marginBottom: "8px" }}>
-                {t("Severity Slider:", "شدت سلائیڑر:")}
-              </label>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                value={severity}
-                onChange={(e) => setSeverity(Number(e.target.value))}
-                style={{ width: "100%", cursor: "pointer" }}
-              />
-            </div>
-
-            <button
-              type="submit"
-              style={{
-                width: "100%",
-                padding: "8px 16px",
-                backgroundColor: "#2563eb",
-                color: "#fff",
-                borderRadius: "4px",
-                border: "none",
-                fontSize: "14px",
-                fontWeight: "500",
-                cursor: "pointer",
-              }}
-            >
-              {t("Diagnose", "تشخیص کریں")}
-            </button>
-          </form>
-        </div>
-
-        {/* AI Feedback / Results Area */}
-        <div style={{ minHeight: "400px" }}>
-          {results.length === 0 ? (
-            <div style={{ padding: "24px", backgroundColor: "#1e293b", borderRadius: "8px", textAlign: "center", color: "#94a3b8", border: "1px dashed #334155" }}>
-              <span style={{ fontSize: "24px" }}>🤖</span>
-              <p style={{ marginTop: "12px" }}>
-                {t("Enter data to receive analysis.", "تجزیہ حاصل کرنے کے لیے ڈیٹا درج کریں.")}
-              </p>
-            </div>
-          ) : (
-            <ul style={{ display: "flex", flexDirection: "column", gap: "16px", listStyle: "none", padding: 0 }}>
-              {results.map((d) => (
-                <li
-                  key={d.name}
-                  style={{
-                    padding: "16px",
-                    borderRadius: "8px",
-                    backgroundColor: d.severity === "critical" ? "#7f1d1d" : "#1e293b",
-                    border: d.severity === "critical" ? "2px solid #dc2626" : "1px solid #334155",
-                  }}
-                >
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "8px" }}>
-                    <div>
-                      <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "600", color: "#f1f5f9" }}>
-                        {language === "en" ? d.name : d.nameUrdu}
-                      </h3>
-                      <span style={{ fontSize: "12px", textTransform: "uppercase", fontWeight: "bold", color: d.severity === "critical" ? "#dc2626" : "#f97316", marginLeft: "8px" }}>
-                        {d.severity} · {d.matches} {d.matches === 1 ? "symptom" : "symptoms"} matched
-                      </span>
-                    </div>
-                  </div>
-                  
-                  {/* Practical advice */}
-                  <div style={{ backgroundColor: "#0f172a", padding: "12px", borderRadius: "6px", fontSize: "14px", color: "#cbd5e1", borderLeft: "2px solid #2563eb" }}>
-                    <strong style={{ color: "#38bdf8", display: "block", marginBottom: "4px" }}>
-                      {t("Treatment:", "علاج:")}
-                    </strong>
-                    {language === "en" ? d.treatment : d.treatmentUrdu}
-                  </div>
-                  <div style={{ backgroundColor: "#0f172a", padding: "12px", borderRadius: "6px", fontSize: "14px", color: "#cbd5e1", borderLeft: "2px solid #16a34a", marginTop: "8px" }}>
-                    <strong style={{ color: "#4ade80", display: "block", marginBottom: "4px" }}>
-                      {t("Prevention:", "بچاؤ:")}
-                    </strong>
-                    {language === "en" ? d.prevention : d.preventionUrdu}
-                  </div>
-                </li>
-              ))}
+            ))}
+          </fieldset>
+          {error && <p role="alert" style={{ color: "#fca5a5" }}>{error}</p>}
+          <button type="submit" style={{ width: "100%", padding: 10, marginTop: 12 }}>{t("Compare symptoms", "علامات کا تقابل کریں")}</button>
+        </form>
+        <section aria-live="polite" style={{ minHeight: 180 }}>
+          {!submitted && <p style={{ padding: 20, background: "#1e293b", borderRadius: 8 }}>{t("Choose a species and symptoms to see text matches.", "متنی مماثلت دیکھنے کے لیے نوع اور علامات منتخب کریں۔")}</p>}
+          {submitted && results.length === 0 && <p>{t("No reference entries matched. This does not rule out illness; contact a veterinarian if concerned.", "فہرست میں کوئی مماثلت نہیں ملی۔ اس سے بیماری خارج نہیں ہوتی؛ تشویش ہو تو ویٹرنری ڈاکٹر سے رابطہ کریں۔")}</p>}
+          {results.length > 0 && <>
+            <ul style={{ listStyle: "none", padding: 0, display: "grid", gap: 10 }}>
+              {results.map((result) => <li key={result.name} style={{ padding: 16, background: "#1e293b", border: "1px solid #334155", borderRadius: 8 }}><strong>{result.name}</strong><div style={{ color: "#94a3b8", marginTop: 6 }}>{result.matches} {t("text matches (not a probability)", "متنی مماثلتیں (امکان نہیں)")}</div></li>)}
             </ul>
-          )}
-        </div>
+            <p style={{ padding: 12, background: "#422006", color: "#fde68a", borderRadius: 8 }}>{t("This tool cannot identify disease or select treatment. Do not use the matches to choose medication. Arrange veterinary assessment, especially for severe or worsening signs.", "یہ آلہ بیماری کی شناخت یا علاج منتخب نہیں کر سکتا۔ دوا چننے کے لیے مماثلت استعمال نہ کریں۔ شدید یا بڑھتی علامات میں ویٹرنری معائنہ کروائیں۔")}</p>
+          </>}
+        </section>
       </div>
-    </div>
+    </main>
   );
 };
 

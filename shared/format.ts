@@ -11,7 +11,7 @@
 /**
  * Normalizes a phone number to the digits-only international form WhatsApp
  * expects. Understands Pakistani conventions:
- *   "+92 300 1234567", "0300 1234567", "0092...", "3001234567" -> "923001234567"
+ *   "+92 3XX XXXXXXX", "03XX XXXXXXX", "00...", "3XXXXXXXXX" -> normalized international digits
  * Returns null when the input cannot be used as a phone number.
  */
 export function normalizePkPhone(raw: string | null | undefined): string | null {
@@ -144,11 +144,12 @@ export interface ReceiptBill {
 /** Builds the plain-text WhatsApp receipt for a bill. */
 export function buildReceiptText(
   bill: ReceiptBill,
-  clinicName = "VetFlow Veterinary Clinic",
+  clinicName = "",
   paymentDetails?: ReceiptPaymentDetails | null,
 ): string {
   const lines: string[] = [];
-  lines.push(`🧾 ${clinicName}`);
+  const configuredClinic = clinicName.trim();
+  if (configuredClinic) lines.push(`🧾 ${configuredClinic}`);
   lines.push(`Bill ${formatBillNumber(bill.id)} · ${formatDate(bill.createdAt ?? new Date())}`);
   if (bill.ownerName) lines.push(`Billed to: ${bill.ownerName}`);
   if (bill.description) lines.push(`For: ${bill.description}`);
@@ -179,6 +180,6 @@ export function buildReceiptText(
     lines.push(...(pdLines as string[]));
   }
   lines.push("");
-  lines.push(`Thank you for visiting. — ${clinicName}`);
+  lines.push(`Thank you for visiting.${configuredClinic ? ` — ${configuredClinic}` : ""}`);
   return lines.join("\n");
 }

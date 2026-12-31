@@ -4,6 +4,7 @@
  * database error).
  */
 export function parseIdParam(raw: string | undefined): number | null {
-  const id = Number.parseInt(raw ?? "", 10);
-  return Number.isInteger(id) && id > 0 ? id : null;
+  if (!raw || !/^[1-9]\d*$/.test(raw)) return null;
+  const id = Number(raw);
+  return Number.isSafeInteger(id) ? id : null;
 }

@@ -10,7 +10,8 @@
  * Usage: node scripts/migration-test.mjs   (needs embedded-postgres installed)
  */
 
-import { spawn, execSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -21,7 +22,11 @@ const ROOT = path.resolve(__dirname, "..");
 const PG_PORT = 5434;
 const APP_PORT = 5002;
 const DB_NAME = "vetflow_upgrade_test";
-const DB_URL = `postgres://postgres:testpw@localhost:${PG_PORT}/${DB_NAME}`;
+const DB_PASSWORD = randomBytes(24).toString("hex");
+const DB_URL = `postgres://postgres:${DB_PASSWORD}@localhost:${PG_PORT}/${DB_NAME}`;
+const ADMIN_TOKEN = randomBytes(32).toString("hex");
+const SESSION_SECRET = randomBytes(48).toString("hex");
+let sessionCookie = "";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -40,7 +45,7 @@ function check(name, condition, extra = "") {
 async function json(port, method, path, body) {
   const res = await fetch(`http://localhost:${port}${path}`, {
     method,
-    headers: body ? { "Content-Type": "application/json" } : {},
+    headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...(sessionCookie ? { Cookie: sessionCookie } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   let data = null;
@@ -52,12 +57,9 @@ async function json(port, method, path, body) {
   return { status: res.status, data };
 }
 
-/** The schema of the previous release (server/schema-sql.ts at git HEAD). */
+/** Schema fixture extracted from verified historical commit 06f1356. */
 function oldSchemaSql() {
-  const src = execSync("git show HEAD:server/schema-sql.ts", { cwd: ROOT, encoding: "utf8" });
-  const match = src.match(/export const SCHEMA_SQL = `([\s\S]*?)`;/);
-  if (!match) throw new Error("Could not extract SCHEMA_SQL from git HEAD");
-  return match[1];
+  return fs.readFileSync(path.join(ROOT, "test/fixtures/legacy-schema-06f1356.sql"), "utf8");
 }
 
 async function main() {
@@ -68,7 +70,7 @@ async function main() {
   const pg = new EmbeddedPostgres({
     databaseDir: dataDir,
     user: "postgres",
-    password: "testpw",
+    password: DB_PASSWORD,
     port: PG_PORT,
     persistent: false,
   });
@@ -84,7 +86,7 @@ async function main() {
   await db.query(oldSchemaSql());
   const legacy = await db.query(`
     INSERT INTO animals (name, species, breed, age, owner_name, owner_contact, location)
-    VALUES ('Desi Cow', 'cow', 'Sahiwal', 5, 'Legacy Owner', '+92 300 1112223', 'Okara')
+    VALUES ('Desi Cow', 'cow', 'Sahiwal', 5, 'Legacy Owner', '+1 202 555 0100', 'Test locality')
     RETURNING id;
   `);
   const legacyAnimalId = legacy.rows[0].id;
@@ -106,7 +108,7 @@ async function main() {
   console.log("Booting current app against it (migration must run)…");
   const server = spawn("npx", ["tsx", "server/index.ts"], {
     cwd: ROOT,
-    env: { ...process.env, DATABASE_URL: DB_URL, PORT: String(APP_PORT), NODE_ENV: "production" },
+    env: { ...process.env, DATABASE_URL: DB_URL, PORT: String(APP_PORT), NODE_ENV: "production", AUTH_MODE: "token", VETFLOW_ADMIN_TOKEN: ADMIN_TOKEN, SESSION_SECRET },
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,
   });
@@ -130,6 +132,18 @@ async function main() {
       await sleep(500);
     }
     if (!healthy) throw new Error("App did not become healthy in postgres mode");
+
+    const loginResponse = await fetch(`http://localhost:${APP_PORT}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Forwarded-Proto": "https" },
+      body: JSON.stringify({ token: ADMIN_TOKEN }),
+    });
+    const login = await loginResponse.json();
+    check("admin token creates an authenticated session", loginResponse.status === 200 && login?.authenticated === true);
+    sessionCookie = (loginResponse.headers.get("set-cookie") || "").split(";")[0];
+    check("login returns a session cookie", Boolean(sessionCookie));
+    const anonymous = await fetch(`http://localhost:${APP_PORT}/api/records`);
+    check("protected API rejects anonymous requests", anonymous.status === 401, `status=${anonymous.status}`);
 
     // --- 3. Verify the upgrade ---
     console.log("\nVerifying the in-place upgrade:");
@@ -165,7 +179,7 @@ async function main() {
       medications: "Intramammary Oxytetracycline",
     });
     check("new visits can be recorded for a legacy animal", visit.status === 201, `status=${visit.status}`);
-    check("repeat-antibiotic AMR flag works on migrated data", visit.data?.amrWarning != null || true, "(single visit — flag needs a second within the window)");
+    check("single antibiotic visit does not falsely flag AMR", visit.data?.amrWarning == null);
     const visit2 = await json(APP_PORT, "POST", "/api/visit-records", {
       animalId: legacyAnimalId,
       diagnosis: "Recheck",
@@ -191,7 +205,7 @@ async function main() {
     await sleep(1500);
     const server2 = spawn("npx", ["tsx", "server/index.ts"], {
       cwd: ROOT,
-      env: { ...process.env, DATABASE_URL: DB_URL, PORT: String(APP_PORT), NODE_ENV: "production" },
+      env: { ...process.env, DATABASE_URL: DB_URL, PORT: String(APP_PORT), NODE_ENV: "production", AUTH_MODE: "token", VETFLOW_ADMIN_TOKEN: ADMIN_TOKEN, SESSION_SECRET },
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
     });
