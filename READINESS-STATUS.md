@@ -12,4 +12,6 @@ Local implementation and tests are complete on `chore/vetflow-handover-readiness
 
 The authentication role field is descriptive only: every authenticated account currently has the same API permissions. `optional` allows anonymous API access; it is not a private-data login mode. The legacy shared token is accepted only when `AUTH_MODE=token` is explicitly selected.
 
-**Release decision: NO-GO** for production launch, production-data entry, or merge to `main` until the manual gates close and the auth limitations are accepted or replaced. `main` and the local `v1.0.0-single-clinic` tag still target baseline `3d97fe6e42994edce1e0f56ded2b326f319bc3a7`; only the readiness branch is authorized for publication. No merge to `main` is authorized.
+**Release decision: NO-GO** for production launch, production-data entry, or merge to `main` until the manual gates close and the auth limitations are accepted or replaced. Local `main` and the local `v1.0.0-single-clinic` tag still target baseline `3d97fe6e42994edce1e0f56ded2b326f319bc3a7`.
+
+The readiness work is committed locally on `chore/vetflow-handover-readiness`. GitHub returned HTTP 403 on push; the remote readiness branch and baseline tag remain absent, while `origin/main` remains on the baseline. A GitHub credential accepted for repository writes is needed to finish publication. No merge to `main` is authorized.
