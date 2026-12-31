@@ -9,10 +9,10 @@
 - Baseline commit: `3d97fe6e42994edce1e0f56ded2b326f319bc3a7`
 - `main` remains at the baseline; no changes were committed or pushed to `main`.
 - Local annotated tag `v1.0.0-single-clinic` targets the same baseline commit.
-- Readiness changes are committed locally on `chore/vetflow-handover-readiness`. Push attempts returned HTTP 403 (`Permission to naeempkafzal/VetFlow.git denied`); the remote readiness branch is still absent.
-- The remote `v1.0.0-single-clinic` tag is also absent. The local tag targets the baseline; it has not been pushed because publication was rejected.
-- `origin/main` was rechecked at the baseline. No GitHub authentication or repository settings were changed; publication needs a credential that GitHub accepts for writes to this repository.
-- Publish only to `origin/chore/vetflow-handover-readiness` and push the baseline tag if still absent. Do not merge into `main`.
+- `chore/vetflow-handover-readiness` was pushed to `origin` after Naeem reconnected GitHub write access. Initial attempts returned HTTP 403; the later push succeeded.
+- The local baseline tag was absent remotely, so `v1.0.0-single-clinic` was pushed and verified to resolve to `3d97fe6e42994edce1e0f56ded2b326f319bc3a7`.
+- `origin/main` remains at the baseline. No changes were committed or pushed to `main`, and no merge was performed.
+- Any follow-up commit for this report is also restricted to `chore/vetflow-handover-readiness`. Do not merge into `main`.
 - Runtime used: Node.js 22.23.4 and npm 10.9.9. The backup drill used PostgreSQL 16.16; API and migration suites used isolated embedded PostgreSQL 19.
 
 ## Readiness status
@@ -58,7 +58,7 @@ Commands ran in `/home/ubuntu/VetFlow`. No command connected to a production dat
 | `npm run preflight:deploy` with disposable production-equivalent values | **PASS (local only)** — configuration accepted; `psql`, `pg_dump`, `pg_restore`, and `curl` found. No database connection or host was tested. |
 | Disposable `operator:bootstrap` checks | **PASS** — default optional mode generated no shared token; explicit `AUTH_MODE=token` generated one; both produced a 0600 `.env` with valid session-secret length. Temporary projects were removed. |
 | `git diff --check` | **PASS** — no whitespace errors after the final handover edits. |
-| Push of `HEAD:refs/heads/chore/vetflow-handover-readiness` and baseline-tag publication check | **BLOCKED** — all three HTTPS credential paths received HTTP 403 on branch push. Tag push was skipped; `origin/main` remains at baseline, and the remote branch and tag are absent. |
+| Push of `HEAD:refs/heads/chore/vetflow-handover-readiness` and the absent baseline tag | **PASS** — after GitHub access was reconnected, the readiness branch was pushed; `v1.0.0-single-clinic` was pushed because it was absent. Remote refs verified the branch push, tag target at baseline, and unchanged `origin/main`. |
 
 An early auth test lacked a simulated HTTPS proxy header and did not receive a Secure cookie. The test was corrected to include the trusted proxy header; the required and optional auth suites then passed. A disposable bootstrap assertion initially expected a placeholder token instead of a blank value in optional mode. The assertion was corrected and both bootstrap-mode checks passed. No test failures remain in the final results above.
 

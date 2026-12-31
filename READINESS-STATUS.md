@@ -14,4 +14,4 @@ The authentication role field is descriptive only: every authenticated account c
 
 **Release decision: NO-GO** for production launch, production-data entry, or merge to `main` until the manual gates close and the auth limitations are accepted or replaced. Local `main` and the local `v1.0.0-single-clinic` tag still target baseline `3d97fe6e42994edce1e0f56ded2b326f319bc3a7`.
 
-The readiness work is committed locally on `chore/vetflow-handover-readiness`. GitHub returned HTTP 403 on push; the remote readiness branch and baseline tag remain absent, while `origin/main` remains on the baseline. A GitHub credential accepted for repository writes is needed to finish publication. No merge to `main` is authorized.
+The readiness branch was pushed to `origin` after Naeem reconnected GitHub write access. The absent `v1.0.0-single-clinic` tag was also pushed and verified at the baseline commit. `origin/main` remains at the baseline, and no merge to `main` was performed. Any follow-up report update remains confined to the readiness branch.
