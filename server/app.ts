@@ -15,7 +15,8 @@ import { countActiveOperators } from "./authentication";
  *
  * This module has no side effects (no listen, no intervals) so it can be
  * reused both by the standalone server (server/index.ts) and by the
- * Vercel serverless handler (api/index.ts).
+ * Vercel serverless handler (server/vercel.ts, bundled to api/index.js
+ * by scripts/build-vercel-api.mjs at deploy time).
  *
  * @param options.compression  enable gzip response compression (long-running
  *                             server only; skipped on serverless platforms)

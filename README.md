@@ -119,7 +119,7 @@ Optional automatic sending (no button taps): create a Twilio account with WhatsA
 
 ### Vercel
 
-`api/index.ts` is the serverless bridge — `vercel.json` rewrites `/api/(.*)` to it; the SPA is served from `dist/`. Set `AUTH_MODE=required`, `DATABASE_URL`, and `SESSION_SECRET` in project secrets; provision an operator account before routing traffic. `VETFLOW_ADMIN_TOKEN` is required only if deliberately choosing `AUTH_MODE=token`. Set `CLIENT_URL` if the browser client uses another origin. Confirm database-backed session persistence and login throttling with deployment UAT before production traffic.
+`server/vercel.ts` is the serverless entry source — `npm run build:api` bundles it (with the whole `server/**` + `shared/**` graph) into a self-contained `api/index.js` at deploy time, because Vercel's Node ESM runtime cannot resolve the extensionless imports or `@shared/*` aliases a per-file build would leave behind; `vercel.json` rewrites `/api/(.*)` to it and the SPA is served from `dist/`. Set `AUTH_MODE=required`, `DATABASE_URL`, and `SESSION_SECRET` in project secrets; provision an operator account before routing traffic. `VETFLOW_ADMIN_TOKEN` is required only if deliberately choosing `AUTH_MODE=token`. Set `CLIENT_URL` if the browser client uses another origin. Confirm database-backed session persistence and login throttling with deployment UAT before production traffic.
 
 ### Render / Railway / Replit
 
