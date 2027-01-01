@@ -69,7 +69,7 @@ npm run test:config        # required/invalid production configuration cases
 npm run test:backup-restore # isolated backup/checksum/restore safety drill
 ```
 
-The suite is data-driven and re-runnable: it verifies the complete core loop — create owner/animal → log visit & vaccine via protocol → conflict-checked appointment → invoice with partial/unpaid balance → payment nudge draft → mark sent → dashboard counts — plus stock auto-deduction (100 − 2×3 = 94, never re-deducted), settle/reopen/void reversibility, AMR flagging on repeat antibiotics, outbreak filters/advisory and the monthly analytics export matching ledger totals.
+The suite is data-driven and re-runnable: it verifies the complete core loop — create owner/animal → log visit & vaccine via protocol → conflict-checked appointment → invoice with partial/unpaid balance → payment nudge draft → mark sent → dashboard counts — plus stock auto-deduction (100 − 2×3 = 94, never re-deducted), settle/reopen/void reversibility, AMR flaging on repeat antibiotics, outbreak filters/advisory and the monthly analytics export matching ledger totals.
 
 ## API
 
@@ -120,6 +120,8 @@ Optional automatic sending (no button taps): create a Twilio account with WhatsA
 ### Vercel
 
 `server/vercel.ts` is the serverless entry source — `npm run build:api` bundles it (with the whole `server/**` + `shared/**` graph) into a self-contained `api/index.js` at deploy time, because Vercel's Node ESM runtime cannot resolve the extensionless imports or `@shared/*` aliases a per-file build would leave behind; `vercel.json` rewrites `/api/(.*)` to it and the SPA is served from `dist/`. Set `AUTH_MODE=required`, `DATABASE_URL`, and `SESSION_SECRET` in project secrets; provision an operator account before routing traffic. `VETFLOW_ADMIN_TOKEN` is required only if deliberately choosing `AUTH_MODE=token`. Set `CLIENT_URL` if the browser client uses another origin. Confirm database-backed session persistence and login throttling with deployment UAT before production traffic.
+
+**Preview first boot:** until the first operator account exists (or while the database is unreachable / configuration is invalid) every `/api/*` request returns a JSON 503 whose `detail` states the exact reason (e.g. "AUTH_MODE=required has no active operator account…"). The failure is retried on every request, so after provisioning the operator against the Preview database (`DATABASE_URL='<preview DB>' npm run operator:create` from a trusted machine) the running deployment recovers on the next request — no redeploy needed. TLS to hosted PostgreSQL (Neon etc.) is enabled automatically for non-local hosts, so the connection string does not need `sslmode=require`.
 
 ### Render / Railway / Replit
 

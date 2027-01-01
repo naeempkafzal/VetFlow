@@ -68,7 +68,11 @@ export async function createApp(options: { compression?: boolean } = {}) {
     saveUninitialized: false,
     cookie: {
       maxAge: 30 * 24 * 60 * 60 * 1000,
-      secure: process.env.NODE_ENV === "production",
+      // "auto" marks the cookie Secure whenever the request arrived over
+      // TLS — directly or through the trusted reverse proxy (X-Forwarded-Proto),
+      // which covers managed-hosting previews whose runtime NODE_ENV is not
+      // "production" — while local plain-http development still works.
+      secure: "auto",
       httpOnly: true,
       sameSite: "lax",
     },

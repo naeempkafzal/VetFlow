@@ -16,11 +16,30 @@ function looksLikePostgresUrl(url?: string): boolean {
  */
 export const hasDatabase = looksLikePostgresUrl(connectionString);
 
+/**
+ * Hosted PostgreSQL providers (Neon, Render, ...) refuse plaintext
+ * connections, but node-postgres only enables TLS automatically when the
+ * connection string itself carries sslmode=require. A copied URI without
+ * that parameter would silently fail to connect, so enable TLS for any
+ * non-local host. Verification is relaxed (rejectUnauthorized: false) so
+ * providers whose CA is not in the system trust store still connect.
+ */
+export function sslOptionsFor(url: string): { rejectUnauthorized: false } | undefined {
+  try {
+    const host = new URL(url).hostname;
+    const isLocal = ["localhost", "127.0.0.1", "::1", "0.0.0.0"].includes(host);
+    return isLocal ? undefined : { rejectUnauthorized: false };
+  } catch {
+    return undefined;
+  }
+}
+
 // --- 1. SINGLETON POOL (for automation / init scripts) ---
 export const pool = hasDatabase
   ? new Pool({
       connectionString,
       connectionTimeoutMillis: 5000,
+      ssl: hasDatabase ? sslOptionsFor(connectionString as string) : undefined,
     })
   : null;
 
